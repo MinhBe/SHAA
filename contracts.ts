@@ -5,4 +5,4 @@ export type Finding = { path: string; line: number; quote: string; message: stri
 export type Draft = { version?:number; findings: Finding[]; summary: string; warning: string; outcome: 'insufficient' | 'defect'; calls: number; tokens: number | null }
 export type Attempt = {id:string; number:number; startedAt:number; finishedAt?:number}
 export type Ownership = { owner: {id:string;department:'testing'|'data'}; level:number; small:boolean; approvedBy?:string; expiresAt:number; attempt?:Attempt }
-export type Review = Partial<Ownership> & { id: string; revision: number; requirement: string; snapshot: Snapshot; state: 'pending' | 'queued' | 'held' | 'stopped'; draft: Draft | null; events: string[]; issues: { level: number; message: string; due: string }[] }
+export type Review = Partial<Ownership> & { id: string; revision: number; requirement: string; snapshot: Snapshot; state: 'pending' | 'waiting' | 'queued' | 'held' | 'stopped'; dataSince?:number; draft: Draft | null; events: string[]; issues: { level: number; message: string; due: string }[] }

@@ -176,12 +176,19 @@ export async function start(path:string,port=0) {
   const address=server.address()
   if(!address || typeof address==='string') throw new Error('Invalid bind address')
   url=`http://127.0.0.1:${address.port}`
+  db.expireDataWaits()
+  const sweep=setInterval(()=>{
+    try { db.expireDataWaits() }
+    catch { console.warn('Input wait sweep failed. Will recheck on the next interval.') }
+  },1000)
+  sweep.unref()
   for(const job of db.queued()) enqueue(job,job.requester)
   pump()
   return {url,codes:sessions.codes(), async close(){
-    await new Promise<void>(resolve=>server.close(()=>resolve()))
+    clearInterval(sweep)
     closing=true
     active?.controller.abort()
+    await new Promise<void>(resolve=>server.close(()=>resolve()))
     await active?.work; db.close()
   }}
 }

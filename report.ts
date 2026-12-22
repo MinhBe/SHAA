@@ -102,6 +102,7 @@ export function privateReport(review: Review): string {
 export function publicStatus(review: Review): string {
   switch (review.state) {
     case 'pending': return 'PENDING | RUN_APPROVAL_REQUIRED'
+    case 'waiting': return 'PENDING | INPUT_REQUIRED'
     case 'queued': return 'PENDING | WORK_IN_PROGRESS'
     case 'stopped': return 'STOPPED | NO_PUBLIC_RESULT'
     default: return 'PENDING | HUMAN_REVIEW_REQUIRED'

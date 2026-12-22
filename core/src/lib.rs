@@ -9,9 +9,9 @@ use std::time::Duration;
 pub fn pilot_policy(action: &str, state: &str) -> bool {
     matches!(
         (action, state),
-        ("issue", "queued" | "held" | "stopped")
+        ("issue", "queued" | "held" | "stopped" | "pending" | "waiting")
             | ("commit", "queued")
-            | ("stop" | "update", "queued" | "held")
+            | ("stop" | "update", "queued" | "held" | "pending" | "waiting")
     )
 }
 
@@ -253,6 +253,8 @@ pub enum Job { Working, Data, Human, Capacity, Stopped, Complete }
 pub struct DataWait(Option<Duration>);
 
 impl DataWait {
+    pub fn active(&self) -> bool { self.0.is_some() }
+
     /// Observe every job change and recheck at expiry. Polling never resets the clock.
     pub fn expired(&mut self, now: Duration, jobs: &[Job]) -> bool {
         if !jobs.contains(&Job::Data) || jobs.iter().any(|j| !matches!(j, Job::Data | Job::Complete)) {

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { permits, canRead, canApprove } from './policy.ts'
+import { permits, canRead, canApprove, dataWait } from './policy.ts'
 import type { Actor } from './auth.ts'
 import type { Review, Snapshot, Draft } from './contracts.ts'
 
@@ -15,6 +15,12 @@ export function text(value:unknown):string {
 }
 function event(message:string) { return `${new Date().toISOString()} · ${message}` }
 
+function initialState(snapshot:Snapshot,approved:boolean,now:number):Pick<Review,'state'|'dataSince'> {
+  if(!approved) return {state:'pending',dataSince:undefined}
+  if(!snapshot.files.length) return {state:'waiting',dataSince:now}
+  return {state:'queued',dataSince:undefined}
+}
+
 export class Store {
   private db: DatabaseSync
   private now:()=>number
@@ -24,6 +30,7 @@ export class Store {
     this.db.exec(`PRAGMA busy_timeout=2000;
       CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS revisions(id TEXT, rev INTEGER, data TEXT NOT NULL, PRIMARY KEY(id, rev));
+      CREATE INDEX IF NOT EXISTS waiting_revisions ON revisions(id,rev) WHERE json_extract(data,'$.state')='waiting';
       CREATE TABLE IF NOT EXISTS intents(key TEXT PRIMARY KEY, fingerprint TEXT, id TEXT, rev INTEGER);`)
   }
   close() { this.db.close() }
@@ -69,6 +76,24 @@ export class Store {
       .all(id,revision,after,limit)
     return {revision,latest:row.latest,state:row.state,issueCount:row.issueCount,events,more:after+events.length<Number(row.total)}
   }
+  expireDataWaits():number {
+    const now=this.now()
+    const waiting=this.db.prepare(`SELECT id,rev,json_extract(data,'$.dataSince') AS since FROM revisions
+      WHERE json_extract(data,'$.state')='waiting' AND json_extract(data,'$.expiresAt')>?`).all(now)
+    let stopped=0
+    for(const row of waiting) {
+      if(!dataWait(now,Number(row.since),['data']).expired) continue
+      this.transaction(()=>{
+        const job=this.get(String(row.id))
+        if(job.revision!==row.rev || job.state!=='waiting' || job.snapshot.files.length || job.dataSince!==row.since) return
+        job.state='stopped'
+        job.events.push(event('No reviewable source after five minutes. Start a new review with Python or C files.'))
+        this.save(job)
+        stopped++
+      })
+    }
+    return stopped
+  }
   queued() {
     return this.db.prepare(`SELECT id,rev,json_extract(data,'$.owner.id') AS requester FROM revisions r
       WHERE rev=(SELECT max(rev) FROM revisions WHERE id=r.id)
@@ -97,7 +122,7 @@ export class Store {
       const id=randomUUID()
       this.db.prepare('INSERT INTO snapshots VALUES(?,?)').run(id,JSON.stringify(snapshot))
       return {id,revision:1,requirement:text(requirement),snapshot,owner,level,small,approvedBy:approved?actor.id:undefined,
-        state:approved?'queued':'pending',draft:null,issues:[],expiresAt:this.now()+30*86400000,
+        ...initialState(snapshot,approved,this.now()),draft:null,issues:[],expiresAt:this.now()+30*86400000,
         events:[event(`Captured ${snapshot.files.length} files. ${approved?'Run approved by requester.':'Waiting for run approval.'}`)]}
     })
   }
@@ -109,11 +134,11 @@ export class Store {
       if(command.action==='approve' && current.state==='pending') {
         if(!canApprove(actor,current.owner,current.level!,current.small!)) throw new RequestError('A separate department head must approve this run.',403)
         current.approvedBy=actor.id
-        current.state='queued'
+        Object.assign(current,initialState(current.snapshot,true,this.now()))
         current.events.push(event(`Run approved by ${actor.id}.`))
         return current
       }
-      if(current.state==='pending' ? !['stop','update','issue'].includes(String(command.action)) : !permits(command.action,current.state)) throw new RequestError('Action unavailable for this state.',409)
+      if(!permits(command.action,current.state)) throw new RequestError('Action unavailable for this state.',409)
       if(command.action==='issue') {
         const level=command.level
         if(typeof level!=='number'||![1,2,3,4].includes(level)) throw new RequestError('Invalid issue level.')
@@ -129,11 +154,11 @@ export class Store {
       if(command.action!=='update') throw new RequestError('Unknown action.')
       if(current.owner.id!==actor.id) throw new RequestError('Only the requester may update the goal.',403)
       if(current.attempt && current.state==='queued') current.attempt.finishedAt=this.now()
-      if(current.state==='queued'||current.state==='pending') current.state='stopped'
+      if(current.state==='queued'||current.state==='pending'||current.state==='waiting') current.state='stopped'
       current.events.push(event('Superseded by a new goal.'))
       this.save(current)
       const approved=canApprove(actor,current.owner,current.level!,current.small!)
-      return {...current, revision:current.revision+1,requirement:text(command.requirement),state:approved?'queued':'pending',approvedBy:approved?actor.id:undefined,draft:null,
+      return {...current, revision:current.revision+1,requirement:text(command.requirement),...initialState(current.snapshot,approved,this.now()),approvedBy:approved?actor.id:undefined,draft:null,
         attempt:undefined,events:[event(`Goal updated from revision ${current.revision}. Snapshot retained; verification required.`)],issues:[]}
     })
   }

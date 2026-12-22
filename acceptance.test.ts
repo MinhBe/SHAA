@@ -223,6 +223,26 @@ test('restart picks up unfinished reviews and records real offline stages once',
   } finally { await rm(directory, { recursive:true, force:true }) }
 })
 
+test('restart rechecks an expired missing-data wait before dispatch',async ()=>{
+  const directory=await mkdtemp(join(tmpdir(),'shaa-wait-'))
+  const path=join(directory,'reviews.sqlite')
+  try {
+    const past=Date.now()-301000
+    const db=new Store(path,()=>past)
+    const excluded=capture({kind:'folder',files:[{path:'notes.txt',text:'Notes'}]})
+    const created=db.create('waiting','wait','Check',excluded,tester,1,true)
+    assert.equal(created.state,'waiting')
+    db.close()
+    const app=await start(path)
+    try {
+      const stored=await request(app.url,`/api/reviews/${created.id}`)
+      assert.equal(stored.body.state,'stopped')
+      assert.equal(stored.body.attempt,undefined)
+      assert.equal(stored.body.draft,null)
+    } finally {await app.close()}
+  } finally {await rm(directory,{recursive:true,force:true})}
+})
+
 test('a claimed attempt interrupted on disk is superseded and documented after restart',async ()=>{
   const directory=await mkdtemp(join(tmpdir(),'shaa-recover-'))
   const path=join(directory,'reviews.sqlite')

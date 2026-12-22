@@ -5,7 +5,7 @@ const history = byId('history')
 const root = '/api/reviews'
 const mib = 1024 * 1024
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-const states = { pending: 'Waiting for run approval', queued: 'Queued', held: 'Held draft', stopped: 'Stopped' }
+const states = { pending: 'Waiting for run approval', waiting: 'Source required', queued: 'Queued', held: 'Held draft', stopped: 'Stopped' }
 let authenticated = false
 let sessionActor = null
 let sessionClosed = false
@@ -186,6 +186,7 @@ function render(review) {
   byId('download-status').href = `${revisionUrl}/status`
   byId('private-download').hidden = !draft
   byId('warning').textContent = draft?.warning || (state === 'pending' ? 'Waiting for run approval. Approval permits local checks only; it does not accept or publish a draft.' : state === 'queued' ? 'Waiting for local checks.' : 'Work stopped. No draft available.')
+  if (state === 'waiting') byId('warning').textContent = 'No supported Python or C source was found. This review stops after five minutes. Start a new review with a different selection.'
   byId('goal').textContent = review.requirement
   byId('stop').hidden = latest !== revision || state === 'stopped'
   byId('change').hidden = latest !== revision || review.canUpdate !== true
@@ -249,7 +250,7 @@ async function run(load, { writing = false, quiet = false } = {}) {
       render(record)
       byId('status').textContent = record ? `Revision ${record.revision}: ${states[record.state]}` : ''
     }
-    if (record?.state === 'queued' || record?.state === 'pending') {
+    if (['queued','pending','waiting'].includes(record?.state)) {
       timer = setTimeout(() => refreshActivity(record), record.state === 'queued' ? 1000 : 5000)
     }
   } catch (error) {
