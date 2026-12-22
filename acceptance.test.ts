@@ -40,6 +40,24 @@ async function settled(url: string, review: Review): Promise<Review> {
   assert.fail(`review ${review.id}/${review.revision} stayed queued`)
 }
 
+test('revision downloads separate private evidence from fixed coordination codes', async () => {
+  const app = await start(':memory:')
+  try {
+    const original = await settled(app.url, await create(app.url))
+    const base = `${app.url}/api/reviews/${original.id}/1`
+    const report = await fetch(`${base}/report`)
+    assert.equal(report.status, 200)
+    assert.match(report.headers.get('content-disposition') ?? '', /^attachment;/)
+    assert.match(report.headers.get('content-type') ?? '', /^text\/plain/)
+    assert.match(await report.text(), /Review the greeting/)
+    const status = await fetch(`${base}/status`)
+    assert.equal(await status.text(), 'PENDING | HUMAN_REVIEW_REQUIRED')
+    assert.equal((await fetch(`${base}/report`, {headers:{origin:'http://example.invalid'}})).status,403)
+    assert.equal((await fetch(`${base}/status`, {method:'POST'})).status,405)
+    assert.equal((await fetch(`${app.url}/api/reviews/${original.id}/2/report`)).status,404)
+  } finally { await app.close() }
+})
+
 test('creation is idempotent and conflicting reuse is rejected', async () => {
   const app = await start(':memory:')
   try {
@@ -57,6 +75,7 @@ test('creation is idempotent and conflicting reuse is rejected', async () => {
     assert.equal(list.response.status, 200)
     assert.equal(list.body.length, 1)
     assert.equal(list.body[0].id, first.id)
+    assert.deepEqual(Object.keys(list.body[0]).sort(), ['id','requirement','revision','state'])
   } finally {
     await app.close()
   }

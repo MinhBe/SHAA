@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>SHAA | Static code review</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">Skip to workspace</a>
+  <header><strong>SHAA</strong><span>Static code review</span><b>Offline demo</b></header>
+  <noscript>Enable JavaScript to use the local review service.</noscript>
+  <div class="layout">
+    <aside>
+      <button id="new" type="button">New review</button>
+      <div class="row"><label for="history">Review history</label><button id="refresh" type="button">Refresh</button></div>
+      <select id="history"></select>
+      <div id="revisions"></div>
+      <p class="note">Synthetic inputs only. No models are connected. Drafts cannot be accepted or published here.</p>
+    </aside>
+    <main id="workspace" tabindex="-1">
+      <div id="error" role="alert" tabindex="-1"></div>
+      <div id="status" role="status"></div>
+      <form id="create" autocomplete="off">
+        <h1>New review</h1>
+        <p>Describe what the Python or C code should do. Start with the example or choose your own synthetic input.</p>
+        <label for="requirement">Expected behavior</label>
+        <textarea id="requirement" rows="3" required>Return the total price divided by the number of items. If the count is zero, return zero.</textarea>
+        <label for="kind">Review input</label>
+        <select id="kind">
+          <option value="example">Synthetic example</option>
+          <option value="folder">Local folder</option>
+          <option value="zip">ZIP archive</option>
+          <option value="git">Git export</option>
+          <option value="diff">Unified diff</option>
+        </select>
+        <div id="example">
+          <label for="code">price.py</label>
+          <textarea id="code" rows="4" spellcheck="false" required>def unit_price(total, count):
+    if count == 0:
+        return total / 0
+    return total / count
+</textarea>
+        </div>
+        <div id="upload" hidden>
+          <p id="hint"></p>
+          <small>Up to 4 MiB of input, 1 MiB per source file and 6 MiB after request encoding.</small>
+          <label id="picker-label" for="picker">Select input</label>
+          <input type="file" id="picker" aria-describedby="hint">
+          <div id="git" hidden>
+            <label for="commit">Exported commit ID</label>
+            <input id="commit" type="text" placeholder="Full commit hash" spellcheck="false">
+          </div>
+          <p id="scope" role="status"></p>
+          <label class="consent"><input id="confirm" type="checkbox"> I have checked the selection. It contains only authorized synthetic data.</label>
+        </div>
+        <div class="submit"><button class="primary">Start review</button><small>Static only. No code will run.</small></div>
+      </form>
+      <article id="review" hidden>
+        <div class="row"><h1 id="title"></h1><button id="stop" type="button">Stop</button></div>
+        <p id="identity"></p>
+        <div id="warning" class="warning"></div>
+        <h2>Expected behavior</h2><p id="goal"></p>
+        <details id="change">
+          <summary>Update Goal</summary>
+          <form id="update">
+            <label for="next">New expected behavior</label>
+            <textarea id="next" rows="3" required></textarea>
+            <p>This starts a new revision on the same snapshot. The previous revision stays in history.</p>
+            <button class="primary">Create revision</button>
+          </form>
+        </details>
+        <section id="draft"></section>
+        <section aria-labelledby="downloads-title">
+          <h2 id="downloads-title">Downloads</h2>
+          <p>These text files describe the selected revision. Downloading does not approve or publish a draft.</p>
+          <p id="private-download" hidden><a id="download-report" download>Download private draft</a> — contains review details; keep private.</p>
+          <p><a id="download-status" download>Download safe coordination status</a></p>
+          <small>Offline, shallow verification only. Neither file is an accepted review.</small>
+        </section>
+        <section>
+          <h2>Snapshot &amp; coverage</h2>
+          <div id="inventory"></div>
+          <div id="evidence" hidden>
+            <h3 id="location" tabindex="-1"></h3>
+            <pre id="source" tabindex="0" aria-labelledby="location"></pre>
+          </div>
+        </section>
+        <section><h2>Activity</h2><ol id="events"></ol></section>
+        <section>
+          <h2>Issues</h2><div id="issues"></div>
+          <details id="report">
+            <summary><span aria-hidden="true">⚑</span> Report an issue</summary>
+            <form id="issue">
+              <p>The issue is linked to this revision and due in 30 days. It does not change the draft.</p>
+              <label for="level">Task level</label>
+              <select id="level"><option value="1">1 · Low</option><option value="2">2 · Medium</option><option value="3">3 · High</option><option value="4">4 · Critical</option></select>
+              <label for="message">What needs attention?</label>
+              <textarea id="message" required rows="3"></textarea>
+              <button class="primary">Save issue</button>
+            </form>
+          </details>
+        </section>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

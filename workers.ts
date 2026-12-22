@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
+import { retryFailure } from './policy.ts'
 import type { Draft, Finding, Snapshot } from './contracts.ts'
 
 const warning = 'SHALLOW_VERIFICATION: offline rule checks only; no independent model verification. Independent human review required.'
@@ -117,7 +118,7 @@ export function offlineReview(overrides: Partial<Roles> = {}) {
         ? await roles.verify(structuredClone(job), structuredClone(assessment), structuredClone(candidate)) : 'FAIL'
       signal.throwIfAborted()
       if (verdict === 'PASS') break
-      if (verdict !== 'FAIL' || attempt === 4) return held('Builder', verdict === 'FAIL' ? 'FAIL' : 'INSUFFICIENT_EVIDENCE')
+      if (verdict !== 'FAIL' || !retryFailure(attempt)) return held('Builder', verdict === 'FAIL' ? 'FAIL' : 'INSUFFICIENT_EVIDENCE')
     }
 
     for (let version = 1; version <= 4; version++) {
@@ -130,6 +131,7 @@ export function offlineReview(overrides: Partial<Roles> = {}) {
       signal.throwIfAborted()
       if (verdict === 'PASS') return draft
       if (verdict !== 'FAIL') return held('Report', 'INSUFFICIENT_EVIDENCE')
+      if (!retryFailure(version)) break
     }
     return held('Report', 'FAIL')
   }

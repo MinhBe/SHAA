@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
+import { permits } from './policy.ts'
 import type { Review, Snapshot, Draft } from './contracts.ts'
 
 export class RequestError extends Error {
@@ -38,10 +39,11 @@ export class Store {
     if(!row) throw new RequestError('Review not found.',404)
     return {...JSON.parse(String(row.data)),snapshot:JSON.parse(String(row.snapshot))}
   }
-  list():Review[] {
-    return this.db.prepare(`SELECT r.data,s.data AS snapshot FROM revisions r JOIN snapshots s ON s.id=r.id
+  list():Pick<Review,'id'|'revision'|'state'|'requirement'>[] {
+    return this.db.prepare(`SELECT id, rev AS revision, json_extract(data,'$.state') AS state,
+      substr(json_extract(data,'$.requirement'),1,48) AS requirement FROM revisions r
       WHERE rev=(SELECT max(rev) FROM revisions WHERE id=r.id) ORDER BY r.rowid DESC`).all()
-      .map(row=>({...JSON.parse(String(row.data)),snapshot:JSON.parse(String(row.snapshot))}))
+      .map(row=>({id:String(row.id),revision:Number(row.revision),state:row.state as Review['state'],requirement:String(row.requirement)}))
   }
   private once(key:string, hash:string, apply:()=>Review):Review {
     return this.transaction(()=>{
@@ -68,6 +70,7 @@ export class Store {
     return this.once(key,hash,()=>{
       const current=this.get(id)
       if(current.revision!==command.revision) throw new RequestError('Revision changed. Reload first.',409)
+      if(!permits(command.action,current.state)) throw new RequestError('Action unavailable for this state.',409)
       if(command.action==='issue') {
         const level=command.level
         if(typeof level!=='number'||![1,2,3,4].includes(level)) throw new RequestError('Invalid issue level.')
@@ -75,7 +78,6 @@ export class Store {
         current.events.push(event('Issue recorded.'))
         return current
       }
-      if(current.state==='stopped') throw new RequestError('Review already stopped.',409)
       if(command.action==='stop') {
         current.state='stopped'; current.events.push(event('Stopped. Pending work invalidated.'))
         return current
@@ -91,7 +93,7 @@ export class Store {
   finish(job:Review,draft:Draft):boolean {
     return this.transaction(()=>{
       const current=this.get(job.id)
-      if(current.revision!==job.revision || current.state!=='queued') return false
+      if(current.revision!==job.revision || !permits('commit',current.state)) return false
       current.draft=draft; current.state='held'
       current.events.push(event('Offline draft held. Independent verification required.'))
       this.save(current)

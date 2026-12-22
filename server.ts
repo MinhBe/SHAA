@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { capture } from './intake.ts'
 import { review } from './workers.ts'
+import { privateReport, publicStatus } from './report.ts'
 import { Store, RequestError, text } from './store.ts'
 import type { Review, Snapshot } from './contracts.ts'
 
@@ -27,20 +28,31 @@ async function body(req:IncomingMessage) {
 
 export async function start(path:string,port=0) {
   const db=new Store(path)
-  const jobs=new Map<string,AbortController>()
-  const pending=new Set<Promise<void>>()
-  function dispatch(job:Review) {
+  const queue=new Map<string,Pick<Review,'id'|'revision'>>()
+  let active: {key:string; controller:AbortController; work:Promise<void>} | undefined
+  let closing=false
+  function dispatch(job:Pick<Review,'id'|'revision'|'state'>) {
     const key=`${job.id}/${job.revision}`
-    if(job.state!=='queued' || jobs.has(key)) return
+    if(job.state!=='queued' || active?.key===key || closing) return
+    queue.set(key,{id:job.id,revision:job.revision})
+    pump()
+  }
+  function pump() {
+    if(active || closing) return
+    const entry=queue.entries().next().value
+    if(!entry) return
+    const [key,ref]=entry
+    queue.delete(key)
+    const job=db.get(ref.id,ref.revision)
+    if(job.state!=='queued') { setImmediate(pump); return }
     const controller=new AbortController()
-    jobs.set(key,controller)
     const work=review(job.snapshot,job.requirement,controller.signal).then(draft=>{
       if(!controller.signal.aborted) db.finish(job,draft)
     }).catch(()=>{
       if(!controller.signal.aborted) db.finish(job,{summary:'Offline review interrupted.',findings:[],
         outcome:'insufficient',warning:'SHALLOW_VERIFICATION: review unavailable',calls:0,tokens:null})
-    }).finally(()=>{jobs.delete(key);pending.delete(work)})
-    pending.add(work)
+    }).finally(()=>{active=undefined; setImmediate(pump)})
+    active={key,controller,work}
   }
   let url=''
   const server=createServer({requestTimeout:15000},async(req,res)=>{
@@ -58,9 +70,17 @@ export async function start(path:string,port=0) {
         const file=await readFile(new URL('./web'+(route==='/'?'/index.html':route),import.meta.url))
         res.setHeader('Content-Type',type+'; charset=utf-8'); res.end(file); return
       }
-      const match=/^\/api\/reviews(?:\/([a-f0-9-]{36})(?:\/(\d{1,9}))?)?$/.exec(route)
+      const match=/^\/api\/reviews(?:\/([a-f0-9-]{36})(?:\/(\d{1,9})(?:\/(report|status))?)?)?$/.exec(route)
       if(!match) throw new RequestError('Not found.',404)
-      const [,id,rev]=match
+      const [,id,rev,download]=match
+      if(download && req.method==='GET') {
+        const saved=db.get(id,Number(rev))
+        if(download==='report' && !saved.draft) throw new RequestError('Draft not available.',409)
+        const content=download==='report'?privateReport(saved):publicStatus(saved)
+        res.setHeader('Content-Type','text/plain; charset=utf-8')
+        res.setHeader('Content-Disposition',`attachment; filename="${download}-${id}-v${rev}.${download==='report'?'txt':'md'}"`)
+        res.end(content); return
+      }
       if(req.method==='GET') {
         res.end(JSON.stringify(id?db.get(id,rev?Number(rev):undefined):db.list())); return
       }
@@ -70,7 +90,11 @@ export async function start(path:string,port=0) {
       let result:Review
       if(id) {
         result=db.action(id,command.key,hash,command)
-        if(command.action==='stop'||command.action==='update') jobs.get(`${id}/${command.revision}`)?.abort()
+        if(command.action==='stop'||command.action==='update') {
+          const key=`${id}/${command.revision}`
+          queue.delete(key)
+          if(active?.key===key) active.controller.abort()
+        }
       } else {
         const requirement=text(command.requirement)
         let snapshot:Snapshot
@@ -89,11 +113,12 @@ export async function start(path:string,port=0) {
   const address=server.address()
   if(!address || typeof address==='string') throw new Error('Invalid bind address')
   url=`http://127.0.0.1:${address.port}`
-  for(const job of db.list()) dispatch(job)
+  for(const job of db.list().reverse()) dispatch(job)
   return {url, async close(){
     await new Promise<void>(resolve=>server.close(()=>resolve()))
-    for(const controller of jobs.values()) controller.abort()
-    await Promise.allSettled(pending); db.close()
+    closing=true
+    active?.controller.abort()
+    await active?.work; db.close()
   }}
 }
 

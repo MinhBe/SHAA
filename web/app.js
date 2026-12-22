@@ -1,0 +1,290 @@
+const byId = id => document.getElementById(id)
+const kind = byId('kind')
+const picker = byId('picker')
+const history = byId('history')
+const root = '/api/reviews'
+const mib = 1024 * 1024
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const states = { queued: 'Queued', held: 'Held draft', stopped: 'Stopped' }
+
+function element(tag, text) {
+  const node = document.createElement(tag)
+  node.textContent = text
+  return node
+}
+
+function button(text, click) {
+  const node = element('button', text)
+  node.type = 'button'
+  node.onclick = click
+  return node
+}
+
+function pathFor(file) {
+  return file.webkitRelativePath?.split('/').slice(1).join('/') || file.name
+}
+
+picker.onchange = () => {
+  byId('confirm').checked = false
+  const files = [...picker.files]
+  byId('scope').textContent = files.length > 512 ? 'Select at most 512 files.' :
+    files.map(pathFor).join('\n')
+}
+
+kind.onchange = () => {
+  const mode = kind.value
+  const example = mode === 'example'
+  const folder = mode === 'folder' || mode === 'git'
+  const requirement = byId('requirement')
+  if (!example && requirement.value === requirement.defaultValue) requirement.value = ''
+  if (example && !requirement.value) requirement.value = requirement.defaultValue
+  byId('example').hidden = byId('code').disabled = !example
+  byId('upload').hidden = picker.disabled = byId('confirm').disabled = example
+  byId('git').hidden = byId('commit').disabled = mode !== 'git'
+  picker.required = byId('commit').required = byId('confirm').required = true
+  picker.value = ''
+  picker.toggleAttribute('webkitdirectory', folder)
+  picker.multiple = folder
+  picker.accept = folder ? '' : mode === 'zip' ? '.zip' : '.patch,.diff,.txt'
+  byId('picker-label').textContent = folder ? 'Select folder' : 'Select file'
+  byId('hint').textContent = {
+    folder: 'Choose a UTF-8 folder on this device. All files, including unsupported ones, go to the local service.',
+    git: 'Select an exported UTF-8 source folder without .git metadata. No repository is contacted and the commit cannot be verified.',
+    zip: 'Choose a ZIP archive up to 4 MiB. The local service checks the contents.',
+    diff: 'Choose a UTF-8 patch. Only the supplied changes and context are available.'
+  }[mode] ?? ''
+  picker.onchange()
+}
+kind.onchange()
+
+async function input() {
+  if (kind.value === 'example') return { kind: 'folder', files: [{ path: 'price.py', text: byId('code').value }] }
+  const files = [...picker.files]
+  if (!files.length || files.length > 512 || files.reduce((sum, file) => sum + file.size, 0) > 4 * mib)
+    throw Error('Select 1–512 files totaling at most 4 MiB.')
+  if (kind.value === 'zip') {
+    const bytes = new Uint8Array(await files[0].arrayBuffer())
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+    return { kind: 'zip', archive: btoa(binary) }
+  }
+  if (kind.value === 'diff') return { kind: 'diff', patch: decoder.decode(await files[0].arrayBuffer()) }
+  const result = { kind: kind.value, files: [] }
+  if (kind.value === 'git') result.commit = byId('commit').value.trim()
+  for (const file of files) {
+    const path = pathFor(file)
+    if (path.split('/').includes('.git')) throw Error('Use an exported folder without .git metadata.')
+    if (file.size > mib) throw Error(`${path} exceeds the 1 MiB file limit.`)
+    const bytes = await file.arrayBuffer()
+    try { result.files.push({ path, text: decoder.decode(bytes) }) }
+    catch { throw Error(`${path} is not UTF-8. Supply a ZIP archive instead.`) }
+  }
+  return result
+}
+
+function inspect(file, finding) {
+  const source = byId('source')
+  byId('evidence').hidden = false
+  byId('location').textContent = file.path
+  source.textContent = file.text
+  source.scrollTop = 0
+  if (finding) {
+    const lines = file.text.split(/\r\n?|\n/)
+    const index = finding.line - 1
+    if (lines[index] !== finding.quote) {
+      byId('location').append(' — citation does not match this snapshot')
+    } else {
+      byId('location').append(` — line ${finding.line}`)
+      source.replaceChildren(lines.slice(0, index).join('\n'), index ? '\n' : '',
+        element('mark', lines[index]), '\n', lines.slice(index + 1).join('\n'))
+      source.scrollTop = source.querySelector('mark').offsetTop - source.clientHeight / 2
+    }
+  }
+  byId('location').focus()
+}
+
+function showEvidence({ snapshot, draft }) {
+  const inventory = byId('inventory')
+  inventory.replaceChildren(element('p', `${snapshot.partial ? 'Partial snapshot' : 'Supplied scope'}: ${snapshot.files.length} files captured. Capture does not establish review coverage.`))
+  inventory.append(element('small', `Digest: ${snapshot.digest}`))
+  const list = element('div', '')
+  for (const file of snapshot.files) list.append(button(file.path, () => inspect(file)))
+  inventory.append(list)
+  if (snapshot.excluded.length) {
+    inventory.append(element('h3', 'Exclusions and limits'), element('p', snapshot.excluded.join('\n')))
+  }
+  byId('evidence').hidden = true
+  byId('source').replaceChildren()
+  const section = byId('draft')
+  section.hidden = !draft
+  section.replaceChildren()
+  if (!draft) return
+  section.append(element('h2', draft.outcome === 'defect' ? 'Draft: possible defect' : 'Draft: insufficient evidence'),
+    element('p', draft.summary), element('small', `Model calls: ${draft.calls} · Tokens: ${draft.tokens ?? 'unknown'}`))
+  for (const finding of draft.findings) {
+    const file = snapshot.files.find(item => item.path === finding.path)
+    const entry = element('div', '')
+    entry.className = 'finding'
+    entry.append(element('p', finding.message), element('pre', finding.quote))
+    entry.append(file ? button(`Inspect ${finding.path}:${finding.line}`, () => inspect(file, finding)) : 'Source unavailable')
+    section.append(entry)
+  }
+}
+
+let reviews = []
+let current = null
+let timer
+
+function render(review) {
+  const changed = review?.id !== current?.id || review?.revision !== current?.revision
+  current = review
+  history.replaceChildren(new Option('New review', ''))
+  for (const item of reviews) {
+    history.add(new Option(`${item.id.slice(0, 8)} · ${states[item.state]} · ${item.requirement.slice(0, 48)}`, item.id))
+  }
+  history.value = review?.id ?? ''
+  const versions = byId('revisions')
+  versions.replaceChildren()
+  if (!reviews.length) versions.append(element('small', 'No saved reviews yet.'))
+  byId('review').hidden = !review
+  byId('create').hidden = !!review
+  if (!review) return
+  const { revision, id, state, draft, issues } = review
+  const latest = reviews.find(item => item.id === id)?.revision ?? revision
+  for (let n = latest; n > 0; n--) {
+    const version = button(`Revision ${n}${n === latest ? ' (latest)' : ''}`, () => openRevision(id, n))
+    if (n === revision) version.setAttribute('aria-current', 'true')
+    versions.append(version)
+  }
+  if (changed) {
+    byId('issue').reset()
+    byId('next').value = review.requirement
+    byId('change').open = byId('report').open = false
+  }
+  byId('title').textContent = states[state]
+  byId('identity').textContent = `Revision ${revision}${latest !== revision ? ' (read only)' : ''} · ${id}`
+  const revisionUrl = `${root}/${encodeURIComponent(id)}/${revision}`
+  byId('download-report').href = `${revisionUrl}/report`
+  byId('download-status').href = `${revisionUrl}/status`
+  byId('private-download').hidden = !draft
+  byId('warning').textContent = draft?.warning || (state === 'queued' ? 'Waiting for local checks.' : 'Work stopped. No draft available.')
+  byId('goal').textContent = review.requirement
+  byId('stop').hidden = byId('change').hidden = latest !== revision || state === 'stopped'
+  byId('report').hidden = latest !== revision
+  byId('events').replaceChildren(...review.events.map(text => element('li', text)))
+  byId('issues').replaceChildren(...issues.map(item => element('p', `Level ${item.level} · Due ${item.due}\n${item.message}`)))
+  showEvidence(review)
+}
+
+async function request(url, body) {
+  const options = { cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(20000) }
+  if (body) {
+    const encoded = JSON.stringify(body)
+    if (new TextEncoder().encode(encoded).byteLength > 6 * mib)
+      throw Error('Encoded request exceeds 6 MiB. Reduce the selection or submit a smaller ZIP.')
+    Object.assign(options, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: encoded })
+  }
+  let response, data
+  try {
+    response = await fetch(url, options)
+    data = await response.json()
+  } catch {
+    throw Error('Local service did not confirm the request. Refresh history to check the saved state.')
+  }
+  if (!response.ok) throw Error(data.error || 'Request failed. Refresh history and try again.')
+  return data
+}
+
+let sequence = 0
+let pending
+
+async function run(load, { writing = false, quiet = false } = {}) {
+  const ticket = ++sequence
+  clearTimeout(timer)
+  byId('error').textContent = ''
+  if (!quiet) byId('status').textContent = writing ? 'Saving…' : 'Loading…'
+  if (writing) document.querySelector('.layout').inert = true
+  try {
+    const { record, list } = await load()
+    if (ticket !== sequence) return
+    if (list) reviews = list
+    else if (record) {
+      const known = reviews.find(item => item.id === record.id)
+      if (!known || known.revision <= record.revision) {
+        reviews = [record, ...reviews.filter(item => item.id !== record.id)]
+      }
+    }
+    if (!quiet || record?.state !== current?.state || list) {
+      render(record)
+      byId('status').textContent = record ? `Revision ${record.revision}: ${states[record.state]}` : ''
+    }
+    if (record?.state === 'queued') timer = setTimeout(() => openRevision(record.id, record.revision, true), 1000)
+  } catch (error) {
+    if (ticket !== sequence) return
+    history.value = current?.id ?? ''
+    byId('status').textContent = ''
+    byId('error').textContent = error.message
+  } finally {
+    if (writing) document.querySelector('.layout').inert = false
+    if (ticket === sequence) {
+      if (byId('error').textContent) byId('error').focus()
+      else if (!quiet) byId('workspace').focus()
+    }
+  }
+}
+
+function openRevision(id, revision, quiet = false) {
+  return run(async () => ({ record: await request(`${root}/${encodeURIComponent(id)}/${revision}`) }), { quiet })
+}
+
+function refresh(quiet = false) {
+  return run(async () => {
+    const list = await request(root)
+    const selected = list.find(item => item.id === current?.id)
+    return { list, record: selected ? await request(`${root}/${selected.id}/${selected.revision}`) : null }
+  }, { quiet })
+}
+
+function save(action) {
+  return run(async () => {
+    const url = action ? `${root}/${encodeURIComponent(current.id)}` : root
+    const body = action ? { action, revision: current.revision } : { requirement: byId('requirement').value, input: await input() }
+    if (action === 'update') body.requirement = byId('next').value
+    if (action === 'issue') {
+      body.level = Number(byId('level').value)
+      body.message = byId('message').value
+    }
+    // Reuse the same key after an unconfirmed write, never auto-resubmit.
+    const intent = JSON.stringify([url, body])
+    if (pending?.intent !== intent) pending = { intent, key: crypto.randomUUID() }
+    const record = await request(url, { ...body, key: pending.key })
+    pending = null
+    if (!action) {
+      byId('create').reset()
+      kind.onchange()
+    }
+    if (action === 'issue') {
+      byId('issue').reset()
+      byId('report').open = false
+    }
+    return { record }
+  }, { writing: true })
+}
+
+byId('new').onclick = () => run(() => ({ record: null }))
+byId('refresh').onclick = () => refresh()
+history.onchange = () => {
+  const review = reviews.find(item => item.id === history.value)
+  if (review) openRevision(review.id, review.revision)
+  else byId('new').click()
+}
+byId('stop').onclick = () => {
+  if (window.confirm('Stop this review? Pending work will be canceled. Saved revisions remain in history.')) save('stop')
+}
+for (const name of ['create', 'update', 'issue']) {
+  byId(name).onsubmit = event => {
+    event.preventDefault()
+    save(name === 'create' ? null : name)
+  }
+}
+refresh(true)

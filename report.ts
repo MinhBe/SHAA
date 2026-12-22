@@ -1,0 +1,92 @@
+import type { Review } from './contracts.ts'
+
+// JSON string quoting keeps untrusted line breaks and control characters within a field.
+const value = (text: string) => JSON.stringify(text)
+
+function languageHint(path: string): string {
+  if (/\.py$/i.test(path)) return 'Python (file extension)'
+  if (/\.c$/i.test(path)) return 'C (file extension)'
+  if (/\.h$/i.test(path)) return 'C/C++ header (file extension; ambiguous)'
+  return 'unknown'
+}
+
+export function privateReport(review: Review): string {
+  const draft = review.draft
+  const lines = [
+    'PRIVATE HELD DRAFT - NOT VERIFIED OR ACCEPTED',
+    'This offline draft is evidence for human review, not an approved report.',
+    ...(draft?.warning ? [`Warning: ${value(draft.warning)}`] : ['Warning: Verification status and warning reason are not recorded.']),
+    draft?.warning.startsWith('SHALLOW_VERIFICATION:')
+      ? 'Shallow verification status: SHALLOW_VERIFICATION; reason: see recorded warning; independent verification is not established.'
+      : 'Shallow verification status: not recorded; any recorded warning is shown above; independent verification is not established.',
+    'Static review only. The submitted code was not executed. No tests were run on it.',
+    '',
+    'Review details',
+    `Review ID: ${value(review.id)}`,
+    `Revision: ${review.revision}`,
+    `Snapshot identity: ${value(review.snapshot.digest)}`,
+    `Requirement: ${value(review.requirement)}`,
+    'Scope: supplied snapshot inventory and exclusions below; original input kind is not recorded.',
+    'Language of submitted code: file-extension hints in inventory below; content language is not verified.',
+    'Report version: not recorded.',
+    '',
+    'Conclusion',
+    `Review state: ${review.state}`,
+    `Outcome: ${draft?.outcome ?? 'unknown; draft not available'}`,
+    `Summary: ${draft ? value(draft.summary) : 'not available; draft not recorded.'}`,
+    'Recorded candidate checks and limitations: see summary and findings; these are not verified conclusions.',
+    'Next action: an independent qualified person must review the evidence and all gaps before any release or acceptance.',
+    '',
+    'Requirement checklist',
+    'Gap: individual requirement items, checked results and evidence mapping are not recorded. Release is blocked.',
+    '',
+    'Findings',
+  ]
+
+  if (!draft) lines.push('Draft not available; findings are unknown.')
+  else if (!draft.findings.length) lines.push('No candidate findings recorded. This does not establish a clean result.')
+  for (const [index, finding] of (draft?.findings ?? []).entries()) {
+    const category = /^(logic|style):/.exec(finding.message)?.[1]
+    lines.push(
+      `Finding ${index + 1}`,
+      category ? `Category: ${category} (candidate message prefix; unverified).` : 'Category: not recorded.',
+      `File: ${value(finding.path)}`,
+      `Line: ${finding.line}`,
+      `Quote (unverified candidate): ${value(finding.quote)}`,
+      `Candidate message: ${value(finding.message)}`,
+      'Diff side: not recorded; exact citation and immutable evidence link have not been verified.',
+      'Expected behavior: not recorded. Actual behavior: not recorded.',
+      'Verified impact and suggested fix: not recorded; any candidate explanation or advice is in the message above.',
+      'Basis and evidence references: not recorded. No tests were run on submitted code.',
+    )
+  }
+
+  lines.push(
+    '', 'Coverage',
+    `Snapshot partial: ${review.snapshot.partial ? 'yes' : 'no; this does not establish complete review'}.`,
+    'Snapshot file inventory (not proof of review):',
+    ...(review.snapshot.files.length ? review.snapshot.files.map(file => `- ${value(file.path)}; language hint: ${languageHint(file.path)}`) : ['- No files recorded; language unknown.']),
+    'Exclusions:',
+    ...(review.snapshot.excluded.length ? review.snapshot.excluded.map(item => `- ${value(item)}`) : ['- None recorded; completeness is unknown.']),
+    'Detailed reviewed and unread ranges, truncation and tool-failure records: not recorded; any recorded scope limitations appear in the summary, exclusions and activity.',
+    '', 'Provenance',
+    'Models and versions by role, tool versions, work and attempt IDs: not recorded.',
+    'Independent verification evidence, correction and decision history, timestamps and duration: not recorded; draft warning and activity are shown separately.',
+    `Recorded model calls: ${draft ? draft.calls : 'unknown'}.`,
+    `Tokens: ${draft?.tokens ?? 'unknown'}.`,
+    'Recorded activity (not verification):',
+    ...(review.events.length ? review.events.map(event => `- ${value(event)}`) : ['- None recorded.']),
+    'Recorded issues (not acceptance decisions):',
+    ...(review.issues.length ? review.issues.map(issue => `- Level ${issue.level}; due ${value(issue.due)}; ${value(issue.message)}`) : ['- None recorded.']),
+    '',
+  )
+  return lines.join('\n')
+}
+
+export function publicStatus(review: Review): string {
+  switch (review.state) {
+    case 'queued': return 'PENDING | WORK_IN_PROGRESS'
+    case 'stopped': return 'STOPPED | NO_PUBLIC_RESULT'
+    default: return 'PENDING | HUMAN_REVIEW_REQUIRED'
+  }
+}
