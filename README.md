@@ -20,7 +20,16 @@ npm start
 
 Open **http://127.0.0.1:18631**. Start with the built-in example. Inspect a candidate line and download the private draft and coordination status separately. Update Goal changes the requirement on the same snapshot. Use New review for different source. Stop cancels pending work and retains the saved history. Restart with `npm start` to reopen the SQLite records in `.local/reviews.sqlite`.
 
-Use one server process and only synthetic data. This is not a multi-user deployment: local clients can access the private records. Do not expose the port, upload real code or share private downloads. There is no automatic retention cleanup yet.
+Use one server process and only synthetic data. Do not expose the port, upload real code or share private downloads. There is no automatic retention cleanup yet.
+
+## Exercise department approvals
+
+1. Start in an interactive terminal. Its table contains the six temporary operator codes. Keep that terminal private. Codes and sessions change on restart; sessions expire after eight hours.
+2. Sign in as `tester-1`. A small, single-shift level 1 or 2 request can start immediately. Submit a level 3 request to exercise the separate approval step.
+3. Sign out and use `testing-head` to open the pending review and approve the run. A peer tester or Data operator cannot see this review. A head's own high-level request stays pending because this fixture has no second head.
+4. Update Goal as the requester. The old approval does not transfer. Run approval never authorizes report acceptance.
+
+These are simulated roles on **one trusted machine**, not production identity management. Anyone with console access can use all roles. Local applications on the same host must also be trusted; cookies are not isolated by TCP port. Older pilot records without an owner remain in SQLite but are not displayed or automatically reassigned.
 
 ## Scope
 

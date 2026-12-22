@@ -5,7 +5,8 @@ const history = byId('history')
 const root = '/api/reviews'
 const mib = 1024 * 1024
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-const states = { queued: 'Queued', held: 'Held draft', stopped: 'Stopped' }
+const states = { pending: 'Waiting for run approval', queued: 'Queued', held: 'Held draft', stopped: 'Stopped' }
+let authenticated = false
 
 function element(tag, text) {
   const node = document.createElement(tag)
@@ -163,21 +164,24 @@ function render(review) {
   }
   byId('title').textContent = states[state]
   byId('identity').textContent = `Revision ${revision}${latest !== revision ? ' (read only)' : ''} · ${id}`
+  byId('ownership').textContent = `Owner: ${review.owner.id} · Department: ${review.owner.department} · Level ${review.level} · ${review.small ? 'Small review' : 'Standard review'}`
+  byId('approve').hidden = state !== 'pending' || review.canApprove !== true || latest !== revision
   const revisionUrl = `${root}/${encodeURIComponent(id)}/${revision}`
   byId('download-report').href = `${revisionUrl}/report`
   byId('download-status').href = `${revisionUrl}/status`
   byId('private-download').hidden = !draft
-  byId('warning').textContent = draft?.warning || (state === 'queued' ? 'Waiting for local checks.' : 'Work stopped. No draft available.')
+  byId('warning').textContent = draft?.warning || (state === 'pending' ? 'Waiting for run approval. Approval permits local checks only; it does not accept or publish a draft.' : state === 'queued' ? 'Waiting for local checks.' : 'Work stopped. No draft available.')
   byId('goal').textContent = review.requirement
-  byId('stop').hidden = byId('change').hidden = latest !== revision || state === 'stopped'
+  byId('stop').hidden = latest !== revision || state === 'stopped'
+  byId('change').hidden = latest !== revision || review.canUpdate !== true
   byId('report').hidden = latest !== revision
   byId('events').replaceChildren(...review.events.map(text => element('li', text)))
   byId('issues').replaceChildren(...issues.map(item => element('p', `Level ${item.level} · Due ${item.due}\n${item.message}`)))
   showEvidence(review)
 }
 
-async function request(url, body) {
-  const options = { cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(20000) }
+async function request(url, body, method = 'GET') {
+  const options = { method, credentials: 'same-origin', cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(20000) }
   if (body) {
     const encoded = JSON.stringify(body)
     if (new TextEncoder().encode(encoded).byteLength > 6 * mib)
@@ -187,7 +191,12 @@ async function request(url, body) {
   let response, data
   try {
     response = await fetch(url, options)
-    data = await response.json()
+    if (response.status === 401 && authenticated) {
+      clearSessionView()
+      window.location.reload()
+      throw Error('Session expired.')
+    }
+    data = response.status === 204 ? {} : await response.json()
   } catch {
     throw Error('Local service did not confirm the request. Refresh history to check the saved state.')
   }
@@ -199,6 +208,7 @@ let sequence = 0
 let pending
 
 async function run(load, { writing = false, quiet = false } = {}) {
+  if (!authenticated) return
   const ticket = ++sequence
   clearTimeout(timer)
   byId('error').textContent = ''
@@ -218,7 +228,9 @@ async function run(load, { writing = false, quiet = false } = {}) {
       render(record)
       byId('status').textContent = record ? `Revision ${record.revision}: ${states[record.state]}` : ''
     }
-    if (record?.state === 'queued') timer = setTimeout(() => openRevision(record.id, record.revision, true), 1000)
+    if (record?.state === 'queued' || record?.state === 'pending') {
+      timer = setTimeout(() => openRevision(record.id, record.revision, true), record.state === 'queued' ? 1000 : 5000)
+    }
   } catch (error) {
     if (ticket !== sequence) return
     history.value = current?.id ?? ''
@@ -248,7 +260,7 @@ function refresh(quiet = false) {
 function save(action) {
   return run(async () => {
     const url = action ? `${root}/${encodeURIComponent(current.id)}` : root
-    const body = action ? { action, revision: current.revision } : { requirement: byId('requirement').value, input: await input() }
+    const body = action ? { action, revision: current.revision } : { requirement: byId('requirement').value, level: Number(byId('review-level').value), small: byId('small').checked, input: await input() }
     if (action === 'update') body.requirement = byId('next').value
     if (action === 'issue') {
       body.level = Number(byId('level').value)
@@ -281,10 +293,76 @@ history.onchange = () => {
 byId('stop').onclick = () => {
   if (window.confirm('Stop this review? Pending work will be canceled. Saved revisions remain in history.')) save('stop')
 }
+byId('approve').onclick = () => {
+  if (current?.state === 'pending' && current.canApprove === true) save('approve')
+}
 for (const name of ['create', 'update', 'issue']) {
   byId(name).onsubmit = event => {
     event.preventDefault()
     save(name === 'create' ? null : name)
   }
 }
-refresh(true)
+function clearSessionView() {
+  authenticated = false
+  ++sequence
+  clearTimeout(timer)
+  reviews = []
+  current = pending = null
+  document.querySelector('.layout').hidden = true
+  document.querySelector('.layout').replaceChildren()
+  byId('actor').textContent = ''
+  byId('actor').hidden = byId('logout').hidden = true
+}
+
+function startSession(actor) {
+  authenticated = true
+  byId('login-panel').hidden = true
+  byId('actor').textContent = `${actor.id} · ${actor.department}${actor.manager ? ' · Manager' : ''}`
+  byId('actor').hidden = byId('logout').hidden = false
+  document.querySelector('.layout').hidden = false
+  return refresh()
+}
+
+byId('login').onsubmit = async event => {
+  event.preventDefault()
+  byId('login-submit').disabled = true
+  byId('login-error').textContent = ''
+  byId('login-status').textContent = 'Logging in…'
+  try {
+    const attempt = request('/api/session', { code: byId('operator-code').value })
+    byId('operator-code').value = ''
+    const { actor } = await attempt
+    if (!actor) throw Error('Login was not confirmed. Try again.')
+    await startSession(actor)
+  } catch (error) {
+    byId('login-error').textContent = error.message
+    byId('login-error').focus()
+  } finally {
+    byId('operator-code').value = ''
+    byId('login-status').textContent = ''
+    byId('login-submit').disabled = false
+  }
+}
+
+byId('logout').onclick = async () => {
+  clearSessionView()
+  try { await request('/api/session', null, 'DELETE') }
+  catch { window.alert('Logout was not confirmed. Please try logging out again after the page reloads.') }
+  finally { window.location.reload() }
+}
+
+async function checkSession() {
+  try {
+    const { actor } = await request('/api/session')
+    if (actor) await startSession(actor)
+  } catch (error) {
+    byId('login-error').textContent = error.message
+  } finally {
+    byId('login-status').textContent = ''
+    byId('login-submit').disabled = false
+  }
+}
+window.addEventListener('pageshow', event => {
+  if (event.persisted) window.location.reload()
+})
+checkSession()

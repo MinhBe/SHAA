@@ -10,9 +10,20 @@
 </head>
 <body>
   <a class="skip" href="#workspace">Skip to workspace</a>
-  <header><strong>SHAA</strong><span>Static code review</span><b>Offline demo</b></header>
+  <header><strong>SHAA</strong><span>Static code review</span><b>Offline pilot</b><span id="actor" hidden></span><button id="logout" type="button" hidden>Log out</button></header>
   <noscript>Enable JavaScript to use the local review service.</noscript>
-  <div class="layout">
+  <section id="login-panel" aria-labelledby="login-title">
+    <h1 id="login-title">Operator login</h1>
+    <p>Use your operator code to access the offline pilot.</p>
+    <p id="login-status" role="status">Checking session…</p>
+    <p id="login-error" role="alert" tabindex="-1"></p>
+    <form id="login" autocomplete="off">
+      <label for="operator-code">Operator code</label>
+      <input id="operator-code" type="password" required autocomplete="off" spellcheck="false">
+      <div class="submit"><button id="login-submit" class="primary" disabled>Log in</button></div>
+    </form>
+  </section>
+  <div class="layout" hidden>
     <aside>
       <button id="new" type="button">New review</button>
       <div class="row"><label for="history">Review history</label><button id="refresh" type="button">Refresh</button></div>
@@ -28,6 +39,10 @@
         <p>Describe what the Python or C code should do. Start with the example or choose your own synthetic input.</p>
         <label for="requirement">Expected behavior</label>
         <textarea id="requirement" rows="3" required>Return the total price divided by the number of items. If the count is zero, return zero.</textarea>
+        <label for="review-level">Review level</label>
+        <select id="review-level"><option value="1">1 · Low</option><option value="2">2 · Medium</option><option value="3">3 · High</option><option value="4">4 · Critical</option></select>
+        <label class="consent"><input id="small" type="checkbox"> Small review: fits in one shift (about 3–4 hours).</label>
+        <small>Small level 1 or 2 reviews start on submission. All others need your department head’s approval. A head cannot approve their own standard, high or critical review.</small>
         <label for="kind">Review input</label>
         <select id="kind">
           <option value="example">Synthetic example</option>
@@ -61,7 +76,9 @@
       <article id="review" hidden>
         <div class="row"><h1 id="title"></h1><button id="stop" type="button">Stop</button></div>
         <p id="identity"></p>
+        <p id="ownership"></p>
         <div id="warning" class="warning"></div>
+        <button id="approve" class="primary" type="button" hidden>Approve run</button>
         <h2>Expected behavior</h2><p id="goal"></p>
         <details id="change">
           <summary>Update Goal</summary>
