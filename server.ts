@@ -8,6 +8,7 @@ import { review } from './workers.ts'
 import { privateReport, publicStatus } from './report.ts'
 import { Store, RequestError, text } from './store.ts'
 import { Sessions } from './auth.ts'
+import { FairQueue } from './fair-queue.ts'
 import { canApprove, canRead } from './policy.ts'
 import type { Review, Snapshot } from './contracts.ts'
 
@@ -33,21 +34,19 @@ export async function start(path:string,port=0) {
   const sessions=new Sessions()
   // One trusted loopback host. Never use forwarded addresses or retain submitted codes.
   const loginFailures:number[]=[]
-  const queue=new Map<string,Pick<Review,'id'|'revision'>>()
+  const queue=new FairQueue<Pick<Review,'id'|'revision'>>()
   let active: {key:string; controller:AbortController; work:Promise<void>} | undefined
   let closing=false
-  function dispatch(job:Pick<Review,'id'|'revision'|'state'>) {
+  function enqueue(job:Pick<Review,'id'|'revision'>,requester:string) {
     const key=`${job.id}/${job.revision}`
-    if(job.state!=='queued' || active?.key===key || closing) return
-    queue.set(key,{id:job.id,revision:job.revision})
-    pump()
+    if(active?.key===key || closing) return
+    queue.enqueue(key,requester,{id:job.id,revision:job.revision})
   }
   function pump() {
     if(active || closing) return
-    const entry=queue.entries().next().value
+    const entry=queue.take()
     if(!entry) return
-    const [key,ref]=entry
-    queue.delete(key)
+    const {key,value:ref}=entry
     let job:Review
     try { job=db.get(ref.id,ref.revision) }
     catch(error) {
@@ -112,6 +111,10 @@ export async function start(path:string,port=0) {
         res.end(JSON.stringify({actor:sessions.resolve(next)})); return
       }
       if(!actor) throw new RequestError('Sign in first.',401)
+      // A shared browser cookie may now belong to another operator. This optional
+      // assertion can only restrict a session, never grant a different identity.
+      const expected=req.headers['x-shaa-operator']
+      if(expected!==undefined && expected!==actor.id) throw new RequestError('Operator changed. Reload the workspace.',401)
       const view=(record:Review)=>{
         if(!record.owner || !canRead(actor,record.owner)) throw new RequestError('Review not found.',404)
         return {...record,
@@ -142,7 +145,7 @@ export async function start(path:string,port=0) {
         result=db.action(id,key,hash,command,actor)
         if(command.action==='stop'||command.action==='update') {
           const key=`${id}/${command.revision}`
-          queue.delete(key)
+          queue.remove(key)
           if(active?.key===key) active.controller.abort()
         }
       } else {
@@ -152,7 +155,11 @@ export async function start(path:string,port=0) {
         catch { throw new RequestError('Invalid or unsupported input. Check paths, size and format.') }
         result=db.create(key,hash,requirement,snapshot,actor,command.level,command.small)
       }
-      res.end(JSON.stringify(view(result))); dispatch(result)
+      res.end(JSON.stringify(view(result)))
+      if(result.state==='queued' && result.owner && result.approvedBy) {
+        enqueue(result,result.owner.id)
+        pump()
+      }
     } catch(e) {
       res.statusCode=e instanceof RequestError?e.status:500
       res.end(JSON.stringify({error:e instanceof RequestError?e.message:'Local request failed.'}))
@@ -163,7 +170,8 @@ export async function start(path:string,port=0) {
   const address=server.address()
   if(!address || typeof address==='string') throw new Error('Invalid bind address')
   url=`http://127.0.0.1:${address.port}`
-  for(const job of db.list().reverse()) dispatch(job)
+  for(const job of db.queued()) enqueue(job,job.requester)
+  pump()
   return {url,codes:sessions.codes(), async close(){
     await new Promise<void>(resolve=>server.close(()=>resolve()))
     closing=true

@@ -54,6 +54,13 @@ export class Store {
   isLatest(record:Review):boolean {
     return this.db.prepare('SELECT max(rev) AS rev FROM revisions WHERE id=?').get(record.id)?.rev===record.revision
   }
+  queued() {
+    return this.db.prepare(`SELECT id,rev,json_extract(data,'$.owner.id') AS requester FROM revisions r
+      WHERE rev=(SELECT max(rev) FROM revisions WHERE id=r.id)
+      AND json_extract(data,'$.expiresAt')>? AND json_extract(data,'$.state')='queued'
+      AND json_extract(data,'$.owner.id') IS NOT NULL AND json_extract(data,'$.approvedBy') IS NOT NULL
+      ORDER BY r.rowid`).all(this.now()).map(row=>({id:String(row.id),revision:Number(row.rev),requester:String(row.requester)}))
+  }
   private once(key:string, hash:string, apply:()=>Review):Review {
     return this.transaction(()=>{
       const prior=this.db.prepare('SELECT * FROM intents WHERE key=?').get(key)

@@ -7,6 +7,21 @@ const mib = 1024 * 1024
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const states = { pending: 'Waiting for run approval', queued: 'Queued', held: 'Held draft', stopped: 'Stopped' }
 let authenticated = false
+let sessionActor = null
+let sessionClosed = false
+let sessionChecking = null
+let sessionChannel
+try { sessionChannel = new BroadcastChannel('shaa-session') } catch { /* Focus checks remain available. */ }
+
+function signalSessionChange() {
+  try { sessionChannel?.postMessage('session-changed') } catch { /* No private data or storage fallback. */ }
+}
+
+function invalidateSession() {
+  if (sessionClosed) return
+  clearSessionView()
+  window.location.reload()
+}
 
 function element(tag, text) {
   const node = document.createElement(tag)
@@ -180,23 +195,28 @@ function render(review) {
   showEvidence(review)
 }
 
-async function request(url, body, method = 'GET') {
-  const options = { method, credentials: 'same-origin', cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(20000) }
+async function request(url, body, method = 'GET', download = false) {
+  const reviewRequest = url === root || url.startsWith(`${root}/`)
+  const actor = sessionActor
+  if (reviewRequest && (!authenticated || sessionClosed)) throw Error('Session is no longer available.')
+  const options = { method, headers: {}, credentials: 'same-origin', cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(20000) }
+  if (reviewRequest) options.headers['x-shaa-operator'] = actor.id
   if (body) {
     const encoded = JSON.stringify(body)
     if (new TextEncoder().encode(encoded).byteLength > 6 * mib)
       throw Error('Encoded request exceeds 6 MiB. Reduce the selection or submit a smaller ZIP.')
-    Object.assign(options, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: encoded })
+    options.headers['Content-Type'] = 'application/json'
+    Object.assign(options, { method: 'POST', body: encoded })
   }
   let response, data
   try {
     response = await fetch(url, options)
     if (response.status === 401 && authenticated) {
-      clearSessionView()
-      window.location.reload()
+      invalidateSession()
       throw Error('Session expired.')
     }
-    data = response.status === 204 ? {} : await response.json()
+    data = response.status === 204 ? {} : download && response.ok ? await response.blob() : await response.json()
+    if (sessionClosed || (reviewRequest && actor !== sessionActor)) throw Error('Session changed.')
   } catch {
     throw Error('Local service did not confirm the request. Refresh history to check the saved state.')
   }
@@ -237,7 +257,7 @@ async function run(load, { writing = false, quiet = false } = {}) {
     byId('status').textContent = ''
     byId('error').textContent = error.message
   } finally {
-    if (writing) document.querySelector('.layout').inert = false
+    if (writing && !sessionClosed) document.querySelector('.layout').inert = false
     if (ticket === sequence) {
       if (byId('error').textContent) byId('error').focus()
       else if (!quiet) byId('workspace').focus()
@@ -259,8 +279,10 @@ function refresh(quiet = false) {
 
 function save(action) {
   return run(async () => {
+    const actor = sessionActor
     const url = action ? `${root}/${encodeURIComponent(current.id)}` : root
     const body = action ? { action, revision: current.revision } : { requirement: byId('requirement').value, level: Number(byId('review-level').value), small: byId('small').checked, input: await input() }
+    if (sessionClosed || actor !== sessionActor) throw Error('Session changed.')
     if (action === 'update') body.requirement = byId('next').value
     if (action === 'issue') {
       body.level = Number(byId('level').value)
@@ -285,6 +307,26 @@ function save(action) {
 
 byId('new').onclick = () => run(() => ({ record: null }))
 byId('refresh').onclick = () => refresh()
+for (const name of ['download-report', 'download-status']) {
+  byId(name).onclick = async event => {
+    event.preventDefault()
+    if (!authenticated || sessionClosed) return
+    const link = event.currentTarget
+    const path = new URL(link.href).pathname
+    try {
+      const blob = await request(path, null, 'GET', true)
+      if (sessionClosed) return
+      const url = URL.createObjectURL(blob)
+      const download = element('a', '')
+      download.href = url
+      download.download = name === 'download-report' ? 'private-review.txt' : 'coordination-status.md'
+      download.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      if (!sessionClosed) byId('error').textContent = error.message
+    }
+  }
+}
 history.onchange = () => {
   const review = reviews.find(item => item.id === history.value)
   if (review) openRevision(review.id, review.revision)
@@ -303,7 +345,9 @@ for (const name of ['create', 'update', 'issue']) {
   }
 }
 function clearSessionView() {
+  sessionClosed = true
   authenticated = false
+  sessionActor = null
   ++sequence
   clearTimeout(timer)
   reviews = []
@@ -315,6 +359,8 @@ function clearSessionView() {
 }
 
 function startSession(actor) {
+  if (sessionClosed) return
+  sessionActor = actor
   authenticated = true
   byId('login-panel').hidden = true
   byId('actor').textContent = `${actor.id} · ${actor.department}${actor.manager ? ' · Manager' : ''}`
@@ -333,6 +379,7 @@ byId('login').onsubmit = async event => {
     byId('operator-code').value = ''
     const { actor } = await attempt
     if (!actor) throw Error('Login was not confirmed. Try again.')
+    signalSessionChange()
     await startSession(actor)
   } catch (error) {
     byId('login-error').textContent = error.message
@@ -346,7 +393,12 @@ byId('login').onsubmit = async event => {
 
 byId('logout').onclick = async () => {
   clearSessionView()
-  try { await request('/api/session', null, 'DELETE') }
+  try {
+    // The view is already erased; the cookie still belongs to the server.
+    const response = await fetch('/api/session', { method: 'DELETE', credentials: 'same-origin', cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(20000) })
+    if (!response.ok) throw Error('Logout was not confirmed.')
+    signalSessionChange()
+  }
   catch { window.alert('Logout was not confirmed. Please try logging out again after the page reloads.') }
   finally { window.location.reload() }
 }
@@ -362,7 +414,31 @@ async function checkSession() {
     byId('login-submit').disabled = false
   }
 }
+function recheckSession() {
+  if (sessionClosed || sessionChecking) return sessionChecking
+  const actor = sessionActor
+  sessionChecking = (async () => {
+    try {
+      const { actor: actual } = await request('/api/session')
+      // A login may have completed while this check was in flight.
+      if (actor !== sessionActor) return
+      if ((actor?.id ?? null) !== (actual?.id ?? null) ||
+          actor?.department !== actual?.department || actor?.manager !== actual?.manager) invalidateSession()
+    } catch {
+      // Do not leave private drafts visible when the actor cannot be verified.
+      if (authenticated) invalidateSession()
+    } finally { sessionChecking = null }
+  })()
+  return sessionChecking
+}
+if (sessionChannel) sessionChannel.onmessage = event => {
+  if (event.data === 'session-changed') invalidateSession()
+}
+window.addEventListener('focus', recheckSession)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') recheckSession()
+})
 window.addEventListener('pageshow', event => {
-  if (event.persisted) window.location.reload()
+  if (event.persisted) invalidateSession()
 })
 checkSession()

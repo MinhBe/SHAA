@@ -37,6 +37,13 @@ test('department access, run approval, revision changes and logout are enforced 
     return cookie.split(';')[0]
   }
   const user=await login('tester-1'), manager=await login('testing-head'), peer=await login('tester-2'), other=await login('data-head')
+  const stale={'x-shaa-operator':'tester-1',cookie:manager}
+  assert.equal((await fetch(root,{headers:stale})).status,401)
+  assert.equal((await fetch(root,{method:'POST',headers:{...stale,'content-type':'application/json'},
+    body:JSON.stringify({...submission,key:randomUUID()})})).status,401)
+  const own=await fetch(root,{headers:{cookie:manager,'x-shaa-operator':'testing-head'}})
+  assert.equal(own.status,200)
+  assert.deepEqual(await own.json(),[])
   const post=(cookie:string,path:string,data:object)=>fetch(root+path,{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify({key:randomUUID(),...data})})
   const key=randomUUID()
   const first=await (await post(user,'',{...submission,key,owner:{id:'data-head',department:'data'}})).json()

@@ -192,6 +192,28 @@ test('restart picks up unfinished reviews and records real offline stages once',
   } finally { await rm(directory, { recursive:true, force:true }) }
 })
 
+test('startup dispatch rotates between requesters and skips unapproved jobs', async () => {
+  const directory=await mkdtemp(join(tmpdir(),'shaa-fair-'))
+  const path=join(directory,'reviews.sqlite')
+  try {
+    const store=new Store(path)
+    const jobs=[tester,tester,{...tester,id:'tester-2'},tester].map((owner,i)=>
+      store.create(randomUUID(),`request-${i}`,`task ${i}`,capture(input),owner,i===3?4:1,true))
+    store.close()
+    const app=await start(path)
+    try {
+      await settled(app.url,jobs[1])
+      const history=await request(app.url,'/api/reviews')
+      assert.equal(history.body.find((row:Review)=>row.id===jobs[3].id).state,'pending')
+    } finally {await app.close()}
+    const after=new Store(path)
+    try {
+      // list() orders by latest persisted revision write, newest first.
+      assert.deepEqual(after.list().filter(x=>x.state==='held').reverse().map(x=>x.requirement),['task 0','task 2','task 1'])
+    } finally {after.close()}
+  } finally {await rm(directory,{recursive:true,force:true})}
+})
+
 test('restart neither runs pending work nor loses the requester or snapshot', async () => {
   const directory=await mkdtemp(join(tmpdir(),'shaa-approval-'))
   const path=join(directory,'reviews.sqlite')
