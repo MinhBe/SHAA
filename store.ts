@@ -90,6 +90,13 @@ export class Store {
         events:[event(`Goal updated from revision ${current.revision}. Snapshot retained; verification required.`)],issues:[]}
     })
   }
+  recordStage(job:Review,stage:string):boolean {
+    const result=this.db.prepare(`UPDATE revisions SET data=json_insert(data,'$.events[#]',?)
+      WHERE id=? AND rev=? AND json_extract(data,'$.state')='queued'
+      AND rev=(SELECT max(rev) FROM revisions WHERE id=?)`)
+      .run(event(stage),job.id,job.revision,job.id)
+    return result.changes===1
+  }
   finish(job:Review,draft:Draft):boolean {
     return this.transaction(()=>{
       const current=this.get(job.id)

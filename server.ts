@@ -46,7 +46,10 @@ export async function start(path:string,port=0) {
     const job=db.get(ref.id,ref.revision)
     if(job.state!=='queued') { setImmediate(pump); return }
     const controller=new AbortController()
-    const work=review(job.snapshot,job.requirement,controller.signal).then(draft=>{
+    const work=review(job.snapshot,job.requirement,controller.signal,stage=>{
+      if(!db.recordStage(job,stage)) controller.abort()
+      controller.signal.throwIfAborted()
+    }).then(draft=>{
       if(!controller.signal.aborted) db.finish(job,draft)
     }).catch(()=>{
       if(!controller.signal.aborted) db.finish(job,{summary:'Offline review interrupted.',findings:[],

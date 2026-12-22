@@ -101,22 +101,25 @@ const offline: Roles = {
 // Per-runner overrides keep doubles out of other reviews; no global provider switch.
 export function offlineReview(overrides: Partial<Roles> = {}) {
   const roles = { ...offline, ...overrides }
-  return async (snapshot: Snapshot, requirement: string, signal: AbortSignal): Promise<Draft> => {
+  return async (snapshot: Snapshot, requirement: string, signal: AbortSignal, record: (stage:string)=>void = () => {}): Promise<Draft> => {
     signal.throwIfAborted()
     if (!requirement.trim() || !snapshot.files.length) return held('Input', 'INSUFFICIENT_EVIDENCE')
     const job = structuredClone({ snapshot, requirement })
     // The verifier commits an assessment before it can see a builder answer.
+    record('Offline assessment started.')
     const assessment = structuredClone(await roles.assess(structuredClone(job), signal))
     signal.throwIfAborted()
     const expected = roles.assess === scan ? assessment : await scan(job, signal)
     if (!isDeepStrictEqual(assessment, expected)) return held('Disputed assessment', 'INSUFFICIENT_EVIDENCE')
 
     for (let attempt = 1; attempt <= 4; attempt++) {
+      record(`Builder pass ${attempt} started.`)
       const candidate = await roles.build(structuredClone(job), signal, attempt)
       signal.throwIfAborted()
       const verdict = isDeepStrictEqual(candidate, expected)
         ? await roles.verify(structuredClone(job), structuredClone(assessment), structuredClone(candidate)) : 'FAIL'
       signal.throwIfAborted()
+      record(`Consistency check ${attempt}: ${verdict}.`)
       if (verdict === 'PASS') break
       if (verdict !== 'FAIL' || !retryFailure(attempt)) return held('Builder', verdict === 'FAIL' ? 'FAIL' : 'INSUFFICIENT_EVIDENCE')
     }
@@ -125,10 +128,12 @@ export function offlineReview(overrides: Partial<Roles> = {}) {
       const canonical = template(job, expected, version)
       const draft = structuredClone(await roles.report(structuredClone(canonical), version))
       signal.throwIfAborted()
+      record(`Draft version ${version} prepared.`)
       // Compare the complete deliverable, including every citation, total and status.
       const verdict = isDeepStrictEqual(draft, canonical)
         ? await roles.final(structuredClone(job), structuredClone(draft), version, structuredClone(assessment)) : 'FAIL'
       signal.throwIfAborted()
+      record(`Template check ${version}: ${verdict}. Not independent verification.`)
       if (verdict === 'PASS') return draft
       if (verdict !== 'FAIL') return held('Report', 'INSUFFICIENT_EVIDENCE')
       if (!retryFailure(version)) break
@@ -137,7 +142,4 @@ export function offlineReview(overrides: Partial<Roles> = {}) {
   }
 }
 
-const runOffline = offlineReview()
-export async function review(snapshot: Snapshot, requirement: string, signal: AbortSignal): Promise<Draft> {
-  return runOffline(snapshot, requirement, signal)
-}
+export const review = offlineReview()

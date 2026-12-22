@@ -214,7 +214,7 @@ async function run(load, { writing = false, quiet = false } = {}) {
         reviews = [record, ...reviews.filter(item => item.id !== record.id)]
       }
     }
-    if (!quiet || record?.state !== current?.state || list) {
+    if (!quiet || record?.state !== current?.state || record?.events.length !== current?.events.length || list) {
       render(record)
       byId('status').textContent = record ? `Revision ${record.revision}: ${states[record.state]}` : ''
     }

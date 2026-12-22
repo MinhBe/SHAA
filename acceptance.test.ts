@@ -7,6 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import type { Input, Review } from './contracts.ts'
 import { start } from './server.ts'
+import { Store } from './store.ts'
+import { capture } from './intake.ts'
 
 const input: Input = {
   kind: 'folder',
@@ -159,6 +161,29 @@ test('a browser from a different origin cannot mutate reviews', async () => {
   } finally {
     await app.close()
   }
+})
+
+test('restart picks up unfinished reviews and records real offline stages once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'shaa-queue-'))
+  const database = join(directory, 'reviews.sqlite')
+  try {
+    const db = new Store(database)
+    const queued = [1,2].map(n => db.create(randomUUID(), `intent-${n}`, `Check ${n}`, capture(input)))
+    db.close()
+    const app = await start(database)
+    try {
+      for (const job of queued) {
+        const result = await settled(app.url, job)
+        assert.equal(result.state, 'held')
+        const stages = result.events.map(line => line.split(' · ')[1])
+        assert.deepEqual(stages.slice(1,-1), [
+          'Offline assessment started.', 'Builder pass 1 started.',
+          'Consistency check 1: PASS.', 'Draft version 1 prepared.',
+          'Template check 1: PASS. Not independent verification.',
+        ])
+      }
+    } finally { await app.close() }
+  } finally { await rm(directory, { recursive:true, force:true }) }
 })
 
 test('reviews and revision history survive a database restart', async () => {
