@@ -95,7 +95,8 @@ function unzip(archive?: string): Entry[] {
   return entries
 }
 
-function diff(patch?: string): Entry[] {
+type LineRanges = Map<string, [number, number][]>
+function diff(patch?: string, ranges?:LineRanges): Entry[] {
   check(typeof patch === 'string' && Buffer.byteLength(patch) <= maxFile && patch.isWellFormed() && !patch.includes('\0'), 'Invalid patch or patch limit exceeded')
   const lines = patch.split(/\r?\n/, 100001)
   check(lines.length <= 100000, 'Patch line limit exceeded')
@@ -134,6 +135,12 @@ function diff(patch?: string): Entry[] {
       let after = Number(hunk[4] ?? 1)
       position(old, oldPath, Number(hunk[1]), before)
       position(current, newPath, Number(hunk[3]), after)
+      if(ranges && newPath && after) {
+        const key=`new/${newPath}`
+        const list=ranges.get(key)??[]
+        list.push([current.length+1,current.length+after])
+        ranges.set(key,list)
+      }
       while (before || after) {
         const line = lines[i++]
         check(line && /^[ +-]/.test(line), 'Incomplete diff hunk')
@@ -153,6 +160,18 @@ function diff(patch?: string): Entry[] {
 }
 
 export function capture(input: Input): Snapshot {
+  return captureWithRanges(input)
+}
+
+// Rebuild coordinates using the same validated hunk parser as intake. Blank
+// padding for omitted lines is not source evidence, even for an empty quote.
+export function diffEvidence(patch:string) {
+  const ranges:LineRanges=new Map()
+  const snapshot=captureWithRanges({kind:'diff',patch},ranges)
+  return {snapshot,ranges}
+}
+
+function captureWithRanges(input:Input,ranges?:LineRanges):Snapshot {
   const excluded: string[] = []
   let entries: Entry[]
   switch (input.kind) {
@@ -164,7 +183,7 @@ export function capture(input: Input): Snapshot {
     case 'folder': entries = supplied(input.files); break
     case 'zip': entries = unzip(input.archive); break
     case 'diff':
-      entries = diff(input.patch)
+      entries = diff(input.patch,ranges)
       excluded.push('Diff only: old/ and new/ identify sides; base and omitted lines are unavailable')
       break
     default: throw new Error('Unsupported input kind')

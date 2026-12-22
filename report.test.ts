@@ -19,6 +19,14 @@ test('private draft reports known evidence and explicitly labels unavailable req
   assert.doesNotMatch(text, /verified (?:clean|report)/i)
 })
 
+test('exact citation match is separate from verification of the claim', () => {
+  const candidate=review.draft!.findings[0]
+  const report=privateReport({...review,draft:{...review.draft!,findings:[candidate,{...candidate,line:2}]}})
+  assert.equal(report.match(/Citation: exact snapshot line match/g)?.length,1)
+  assert.equal(report.match(/Citation: unavailable or mismatched/g)?.length,1)
+  assert.match(report,/Claim remains unverified/)
+})
+
 test('missing draft and telemetry are gaps, not clean results or zero tokens', () => {
   const text = privateReport({ ...review, draft: null, snapshot: { ...review.snapshot, files: [], excluded: [], partial: false } })
   assert.match(text, /draft.*(?:not available|not recorded)/i)

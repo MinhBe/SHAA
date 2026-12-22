@@ -1,4 +1,5 @@
 import type { Review } from './contracts.ts'
+import { citationChecker } from './evidence.ts'
 
 // JSON string quoting keeps untrusted line breaks and control characters within a field.
 const value = (text: string) => JSON.stringify(text)
@@ -12,6 +13,7 @@ function languageHint(path: string): string {
 
 export function privateReport(review: Review): string {
   const draft = review.draft
+  const matches=citationChecker(review.snapshot)
   const lines = [
     'PRIVATE HELD DRAFT - NOT VERIFIED OR ACCEPTED',
     'This offline draft is evidence for human review, not an approved report.',
@@ -60,7 +62,9 @@ export function privateReport(review: Review): string {
       `Line: ${finding.line}`,
       `Quote (unverified candidate): ${value(finding.quote)}`,
       `Candidate message: ${value(finding.message)}`,
-      'Diff side: not recorded; exact citation and immutable evidence link have not been verified.',
+      matches(finding) ? 'Citation: exact snapshot line match. Claim remains unverified.'
+        : 'Citation: unavailable or mismatched. Do not rely on this candidate.',
+      `Diff side: ${review.snapshot.kind==='diff' ? (finding.path.startsWith('new/')?'new':'not confirmed') : 'not applicable or unknown'}.`,
       'Expected behavior: not recorded. Actual behavior: not recorded.',
       'Verified impact and suggested fix: not recorded; any candidate explanation or advice is in the message above.',
       'Basis and evidence references: not recorded. No tests were run on submitted code.',

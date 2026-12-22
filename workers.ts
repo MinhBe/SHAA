@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { retryFailure } from './policy.ts'
+import { citationChecker } from './evidence.ts'
 import type { Draft, Finding, Snapshot } from './contracts.ts'
 
 const warning = 'SHALLOW_VERIFICATION: offline rule checks only; no independent model verification. Independent human review required.'
@@ -38,6 +39,7 @@ type Job = { snapshot: Snapshot; requirement: string }
 async function scan({ snapshot }: Job, signal: AbortSignal): Promise<Finding[]> {
   const findings: Finding[] = []
   for (const { path, text } of snapshot.files) {
+    if ((snapshot.kind==='diff' || snapshot.patch!==undefined) && !path.startsWith('new/')) continue
     const python = /\.py$/i.test(path)
     if (!python && !/\.[ch]$/i.test(path)) continue
     const read = codeReader(python)
@@ -112,6 +114,7 @@ export function offlineReview(overrides: Partial<Roles> = {}) {
     signal.throwIfAborted()
     const expected = roles.assess === scan ? assessment : await scan(job, signal)
     if (!isDeepStrictEqual(assessment, expected)) return held('Disputed assessment', 'INSUFFICIENT_EVIDENCE')
+    if (expected.length && !expected.every(citationChecker(job.snapshot))) return held('Source citation', 'INSUFFICIENT_EVIDENCE')
 
     for (let attempt = 1; attempt <= 4; attempt++) {
       record(`Builder pass ${attempt} started.`)

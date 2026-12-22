@@ -41,6 +41,16 @@ function inputFor(kind: Input['kind'], source: Source): Input {
   }
 }
 
+test('deleted lines cannot produce current findings; ordinary old/ folders still count', async t=>{
+  const app=await start(':memory:')
+  t.after(()=>app.close())
+  const text='result = 5 / 0'
+  const patch=`--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-${text}\n+result = 0\n`
+  assert.deepEqual(await submit(app.url,{kind:'diff',patch}),[])
+  const folder=await submit(app.url,{kind:'folder',files:[{path:'old/a.py',text}]})
+  assert.equal(folder[0]?.path,'old/a.py')
+})
+
 async function submit(url: string, input: Input) {
   const endpoint = `${url}/api/reviews`
   const response = await fetch(endpoint, {
