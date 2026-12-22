@@ -1,0 +1,10 @@
+node_modules/
+target/
+dist/
+.env*
+*.pem
+*.key
+*.db*
+*.sqlite*
+.local/
+*.log
