@@ -1,12 +1,17 @@
 import { setImmediate } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { retryFailure } from './policy.ts'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { policyDigest, retryFailure } from './policy.ts'
 import { citationChecker } from './evidence.ts'
 import type { Draft, Finding, Snapshot, ScanProgress } from './contracts.ts'
 
 const warning = 'SHALLOW_VERIFICATION: offline rule checks only; no independent model verification. Independent human review required.'
 const disclaimer = 'Static review only. The submitted code was not executed. No tests were run on it.'
 const maxFindings = 256
+const fingerprint=(url:URL)=>createHash('sha256').update(readFileSync(url)).digest('hex')
+const producer=Object.freeze({node:process.version,policy:policyDigest,
+  rules:fingerprint(new URL(import.meta.url)),renderer:fingerprint(new URL('./report.ts',import.meta.url))})
 
 // Keep block state across physical lines without altering citation text.
 function codeReader(python: boolean) {
@@ -73,7 +78,7 @@ function template({ snapshot }: Job, findings: Finding[], version: number, scann
     : snapshot.partial || snapshot.excluded.length ? 'Partial scope.' : 'Supplied scope only.'
   return {
     warning, findings, outcome: 'insufficient', calls: 0, tokens: null,
-    version, scanned,
+    version, scanned, producer,
     summary: `Offline report v${version}. ${findings.length} possible issues. ${coverage} Limited Python/C logic and style checks; requirement compliance unverified. ${disclaimer}`,
   }
 }
@@ -92,7 +97,7 @@ function held(stage: string, reason: string): Draft {
   return {
     warning: `${warning} ${stage}: ${reason}. Escalate to a tester.`,
     summary: `No validated draft available. ${disclaimer}`,
-    findings: [], outcome: 'insufficient', calls: 0, tokens: null,
+    findings: [], outcome: 'insufficient', calls: 0, tokens: null, producer,
   }
 }
 

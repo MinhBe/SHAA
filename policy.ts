@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import type { Review } from './contracts.ts'
 import type { WaitJob } from './wait-policy.ts'
 
 // Only load the product's own Rust policy artifact, never a submitted module.
 const artifact = new URL('./core/target/wasm32-unknown-unknown/release/examples/policy.wasm',import.meta.url)
-const wasm = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(artifact)),{}).exports
+const bytes = readFileSync(artifact)
+export const policyDigest = createHash('sha256').update(bytes).digest('hex')
+const wasm = new WebAssembly.Instance(new WebAssembly.Module(bytes),{}).exports
 const permit = wasm.permits as (action:number,state:number)=>number
 const retry = wasm.retry_failure as (attempt:number)=>number
 const read = wasm.can_read as (owner:number,sameDepartment:number,manager:number)=>number

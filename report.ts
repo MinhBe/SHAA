@@ -87,6 +87,8 @@ export function privateReport(review: Review): string {
       matches(finding) ? 'Citation: exact snapshot line match. Claim remains unverified.'
         : 'Citation: unavailable or mismatched. Do not rely on this candidate.',
       `Diff side: ${review.snapshot.kind==='diff' ? (finding.path.startsWith('new/')?'new':'not confirmed') : 'not applicable or unknown'}.`,
+      ...(review.snapshot.kind==='diff' || review.snapshot.patch!==undefined
+        ? ['Unknown lexical context: omitted lines may place this quote inside a string or comment. Check the complete source.'] : []),
       'Expected behavior: not recorded. Actual behavior: not recorded.',
       'Verified impact and suggested fix: not recorded; any candidate explanation or advice is in the message above.',
       'Basis and evidence references: not recorded. No tests were run on submitted code.',
@@ -107,7 +109,13 @@ export function privateReport(review: Review): string {
       `Attempt started: ${new Date(attempt.startedAt).toISOString()}`,
       `Attempt elapsed: ${attempt.finishedAt!==undefined && attempt.finishedAt>=attempt.startedAt ? `${attempt.finishedAt-attempt.startedAt} ms` : 'unknown'}`,
     ] : ['Offline attempt: not recorded.']),
-    'Models and versions by role and tool versions: not recorded.',
+    ...(draft?.producer ? [
+      'No models used. Assessment and builder use the same local rules, not independent models.',
+      `Runtime: Node ${draft.producer.node}`,
+      `Offline rules SHA-256: ${draft.producer.rules}`,
+      `Report renderer SHA-256: ${draft.producer.renderer}`,
+      `Rust policy WASM SHA-256: ${draft.producer.policy}`,
+    ] : ['Models and versions by role and tool versions: not recorded.']),
     'Independent verification evidence: not recorded. Local checks and retries are shown in activity.',
     `Recorded model calls: ${draft ? draft.calls : 'unknown'}.`,
     `Tokens: ${draft?.tokens ?? 'unknown'}.`,

@@ -135,6 +135,7 @@ function showEvidence({ snapshot, draft }) {
   section.hidden = !draft
   section.replaceChildren()
   if (!draft) return
+  if (snapshot.kind === 'diff' && draft.findings.length) section.append(element('p', 'Omitted lines may put a match inside a string or comment. Check the complete source before relying on it.'))
   section.append(element('h2', draft.outcome === 'defect' ? 'Draft: possible defect' : 'Draft: insufficient evidence'),
     element('p', draft.summary), element('small', `Model calls: ${draft.calls} · Tokens: ${draft.tokens ?? 'unknown'}`))
   for (const finding of draft.findings) {
