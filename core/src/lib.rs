@@ -42,6 +42,33 @@ pub struct Goal {
     pub small_one_shift: bool,
 }
 
+impl Goal {
+    fn permits_self_approval(self) -> bool {
+        self.small_one_shift && matches!(self.level, Level::Low | Level::Medium)
+    }
+}
+
+/// The trusted host compares canonical string identities without hashing or truncation.
+pub fn pilot_can_read(owner: bool, same_department: bool, manager: bool) -> bool {
+    owner || (same_department && manager)
+}
+
+/// Department-head approval, with self-approval restricted to small level 1/2 work.
+pub fn pilot_can_approve(owner: bool, same_department: bool, manager: bool, level: u32, small: bool) -> bool {
+    let level = match level {
+        1 => Level::Low,
+        2 => Level::Medium,
+        3 => Level::High,
+        4 => Level::Critical,
+        _ => return false,
+    };
+    if owner {
+        Goal { level, small_one_shift: small }.permits_self_approval()
+    } else {
+        same_department && manager
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lease {
     review: u64,
@@ -104,7 +131,7 @@ impl Review {
 
     pub fn can_approve(&self, actor: Actor, goal: Goal, head_present: bool) -> bool {
         head_present && self.can_read(actor) && if actor.id == self.requester {
-            goal.small_one_shift && matches!(goal.level, Level::Low | Level::Medium)
+            goal.permits_self_approval()
         } else {
             actor.approver
         }

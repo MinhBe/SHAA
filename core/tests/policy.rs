@@ -17,6 +17,28 @@ fn person(id: u64) -> Actor {
 
 const GOAL: Goal = Goal { level: Level::Low, small_one_shift: true };
 
+#[test]
+fn department_policy_matrix() {
+    for owner in [false, true] {
+        for same_department in [false, true] {
+            for manager in [false, true] {
+                assert_eq!(pilot_can_read(owner, same_department, manager),
+                    owner || (same_department && manager));
+                for small in [false, true] {
+                    for level in [0, 1, 2, 3, 4, 5, u32::MAX] {
+                        let expected = (1..=4).contains(&level) && if owner {
+                            small && level <= 2
+                        } else {
+                            same_department && manager
+                        };
+                        assert_eq!(pilot_can_approve(owner, same_department, manager, level, small), expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn started(id: u64) -> Review {
     Review::start(id, person(1), person(1), GOAL, true).unwrap()
 }
