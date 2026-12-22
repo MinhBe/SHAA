@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "strict": true, "target": "ES2023", "module": "NodeNext",
+    "strict": true, "target": "ES2024", "module": "NodeNext",
     "allowImportingTsExtensions": true, "noEmit": true, "erasableSyntaxOnly": true
   },
   "include": ["*.ts"]
