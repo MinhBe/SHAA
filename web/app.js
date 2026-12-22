@@ -227,6 +227,13 @@ function render(review) {
   byId('private-download').hidden = !draft
   byId('warning').textContent = draft?.warning || (state === 'pending' ? 'Waiting for run approval. Approval permits local checks only; it does not accept or publish a draft.' : state === 'queued' ? 'Waiting for local checks.' : 'Work stopped. No draft available.')
   if (state === 'waiting') byId('warning').textContent = 'No supported Python or C source was found. This review stops after five minutes. Start a new review with a different selection.'
+  if (state === 'queued' && review.attempt) byId('warning').textContent = 'Local checks are running.'
+  else if (state === 'queued' && review.queueTime) {
+    const { since, estimateMs, warnedAt } = review.queueTime
+    const target = new Date(since + estimateMs).toLocaleString('en-GB')
+    byId('warning').textContent = warnedAt != null ? 'The queue estimate has passed. Your review is still waiting.' :
+      `Estimated start by ${target} (estimated backlog plus 15 minutes). This is not a guarantee.`
+  }
   byId('goal').textContent = review.requirement
   byId('stop').hidden = latest !== revision || state === 'stopped'
   byId('change').hidden = latest !== revision || review.canUpdate !== true
@@ -330,7 +337,10 @@ function refreshActivity(record, failures = 0) {
       return { record: await request(url) }
     }
     if (!page.events.length) return { record }
-    return { record: { ...record, events: record.events.concat(page.events.map(entry => entry.text)) } }
+    const updated = { ...record, events: record.events.concat(page.events.map(entry => entry.text)) }
+    if (page.warnedAt != null) updated.queueTime = { ...record.queueTime, warnedAt: page.warnedAt }
+    if (page.startedAt != null) updated.attempt = { ...record.attempt, startedAt: page.startedAt }
+    return { record: updated }
   }, { quiet: true, activity: record, failures })
 }
 

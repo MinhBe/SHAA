@@ -196,8 +196,8 @@ export async function start(path:string,port=0,runner:typeof review=review) {
   url=`http://127.0.0.1:${address.port}`
   db.expireDataWaits()
   const sweep=setInterval(()=>{
-    try { db.expireDataWaits() }
-    catch { console.warn('Input wait sweep failed. Will recheck on the next interval.') }
+    try { db.expireDataWaits(); db.warnQueueDelays() }
+    catch { console.warn('Wait sweep failed. Will recheck on the next interval.') }
   },1000)
   sweep.unref()
   for(const job of db.queued()) enqueue(job,job.requester)

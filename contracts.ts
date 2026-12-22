@@ -9,5 +9,6 @@ export type Inspection = {
   actorId:string; digest:string; decision:'needs_evidence'|'correction_required'; note:string; at:string
 }
 export type ReportRecord = { draftDigest?:string; inspections?:Inspection[] }
+export type QueueTime = {since:number; backlogMs:number; estimateMs:number; warnedAt?:number}
 export type Ownership = { owner: {id:string;department:'testing'|'data'}; level:number; small:boolean; approvedBy?:string; expiresAt:number; attempt?:Attempt }
-export type Review = Partial<Ownership> & ReportRecord & { id: string; revision: number; requirement: string; snapshot: Snapshot; state: 'pending' | 'waiting' | 'queued' | 'held' | 'stopped'; dataSince?:number; draft: Draft | null; events: string[]; issues: { level: number; message: string; due: string }[] }
+export type Review = Partial<Ownership> & ReportRecord & { id: string; revision: number; requirement: string; snapshot: Snapshot; state: 'pending' | 'waiting' | 'queued' | 'held' | 'stopped'; dataSince?:number; queueTime?:QueueTime; draft: Draft | null; events: string[]; issues: { level: number; message: string; due: string }[] }

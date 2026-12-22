@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID, createHash } from 'node:crypto'
 import { privateReport } from './report.ts'
-import { permits, canRead, canApprove, dataWait } from './policy.ts'
+import { permits, canRead, canApprove, dataWait, queueWait } from './policy.ts'
 import type { Actor } from './auth.ts'
 import type { Review, Snapshot, Draft, AttemptFailure } from './contracts.ts'
 
@@ -22,10 +22,12 @@ export function canInspect(actor:Actor,job:Review) {
     actor.manager && actor.id!==job.owner.id && canRead(actor,job.owner)
 }
 
-function initialState(snapshot:Snapshot,approved:boolean,now:number):Pick<Review,'state'|'dataSince'> {
-  if(!approved) return {state:'pending',dataSince:undefined}
-  if(!snapshot.files.length) return {state:'waiting',dataSince:now}
-  return {state:'queued',dataSince:undefined}
+function warnIfLate(job:Review,now:number) {
+  const timing=job.queueTime
+  if(!timing || job.attempt || timing.warnedAt!==undefined || !queueWait(now,timing.since,timing.backlogMs).slipped) return false
+  timing.warnedAt=now
+  job.events.push(event('Queue estimate exceeded. Work remains eligible for dispatch.'))
+  return true
 }
 
 export class Store {
@@ -38,10 +40,37 @@ export class Store {
       CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS drafts(id TEXT,rev INTEGER,body TEXT NOT NULL,PRIMARY KEY(id,rev));
       CREATE TABLE IF NOT EXISTS revisions(id TEXT, rev INTEGER, data TEXT NOT NULL, PRIMARY KEY(id, rev));
+      CREATE INDEX IF NOT EXISTS queued_revisions ON revisions(json_extract(data,'$.expiresAt')) WHERE json_extract(data,'$.state')='queued';
       CREATE INDEX IF NOT EXISTS waiting_revisions ON revisions(id,rev) WHERE json_extract(data,'$.state')='waiting';
       CREATE TABLE IF NOT EXISTS intents(key TEXT PRIMARY KEY, fingerprint TEXT, id TEXT, rev INTEGER);`)
   }
   close() { this.db.close() }
+  private initialState(snapshot:Snapshot,approved:boolean):Pick<Review,'state'|'dataSince'|'queueTime'> {
+    const since=this.now()
+    if(!approved) return {state:'pending',dataSince:undefined,queueTime:undefined}
+    if(!snapshot.files.length) return {state:'waiting',dataSince:since,queueTime:undefined}
+    const row=this.db.prepare(`SELECT count(*) AS n FROM revisions WHERE json_extract(data,'$.state')='queued'
+      AND json_extract(data,'$.expiresAt')>? AND json_extract(data,'$.approvedBy') IS NOT NULL`).get(since)!
+    // Single offline slot: budget one second per outstanding review, not an observed SLA.
+    const backlogMs=Number(row.n)*1000
+    const {estimateMs}=queueWait(since,since,backlogMs)
+    return {state:'queued',dataSince:undefined,queueTime:{since,backlogMs,estimateMs}}
+  }
+  warnQueueDelays() {
+    const now=this.now()
+    const due=this.db.prepare(`SELECT id,rev FROM revisions WHERE json_extract(data,'$.state')='queued'
+      AND json_extract(data,'$.expiresAt')>? AND json_extract(data,'$.attempt') IS NULL
+      AND json_extract(data,'$.queueTime.warnedAt') IS NULL
+      AND json_extract(data,'$.queueTime.since')+json_extract(data,'$.queueTime.estimateMs')<?`).all(now,now)
+    let count=0
+    for(const row of due) this.transaction(()=>{
+      const job=this.get(String(row.id))
+      if(job.revision===row.rev && job.state==='queued' && warnIfLate(job,now)) {
+        this.save(job); count++
+      }
+    })
+    return count
+  }
   private transaction<T>(fn:()=>T):T {
     this.db.exec('BEGIN IMMEDIATE')
     try { const result=fn(); this.db.exec('COMMIT'); return result }
@@ -80,6 +109,7 @@ export class Store {
   }
   activity(actor:Actor,id:string,revision:number,after:number,limit:number) {
     const row=this.db.prepare(`SELECT json_extract(data,'$.owner') AS owner,
+      json_extract(data,'$.queueTime.warnedAt') AS warnedAt, json_extract(data,'$.attempt.startedAt') AS startedAt,
       json_extract(data,'$.state') AS state,json_array_length(data,'$.events') AS total,
       json_array_length(data,'$.issues') AS issueCount,(SELECT max(rev) FROM revisions WHERE id=r.id) AS latest
       FROM revisions r WHERE id=? AND rev=? AND json_extract(data,'$.expiresAt')>?`).get(id,revision,this.now())
@@ -91,7 +121,8 @@ export class Store {
       FROM revisions r,json_each(r.data,'$.events') e
       WHERE r.id=? AND r.rev=? AND e.key>=? ORDER BY e.key LIMIT ?`)
       .all(id,revision,after,limit)
-    return {revision,latest:row.latest,state:row.state,issueCount:row.issueCount,events,more:after+events.length<Number(row.total)}
+    return {revision,latest:row.latest,state:row.state,issueCount:row.issueCount,events,more:after+events.length<Number(row.total),
+      warnedAt:row.warnedAt,startedAt:row.startedAt}
   }
   expireDataWaits():number {
     const now=this.now()
@@ -139,7 +170,7 @@ export class Store {
       const id=randomUUID()
       this.db.prepare('INSERT INTO snapshots VALUES(?,?)').run(id,JSON.stringify(snapshot))
       return {id,revision:1,requirement:text(requirement),snapshot,owner,level,small,approvedBy:approved?actor.id:undefined,
-        ...initialState(snapshot,approved,this.now()),draft:null,issues:[],expiresAt:this.now()+30*86400000,
+        ...this.initialState(snapshot,approved),draft:null,issues:[],expiresAt:this.now()+30*86400000,
         events:[event(`Captured ${snapshot.files.length} files. ${approved?'Run approved by requester.':'Waiting for run approval.'}`)]}
     })
   }
@@ -164,7 +195,7 @@ export class Store {
       if(command.action==='approve' && current.state==='pending') {
         if(!canApprove(actor,current.owner,current.level!,current.small!)) throw new RequestError('A separate department head must approve this run.',403)
         current.approvedBy=actor.id
-        Object.assign(current,initialState(current.snapshot,true,this.now()))
+        Object.assign(current,this.initialState(current.snapshot,true))
         current.events.push(event(`Run approved by ${actor.id}.`))
         return current
       }
@@ -188,7 +219,7 @@ export class Store {
       current.events.push(event('Superseded by a new goal.'))
       this.save(current)
       const approved=canApprove(actor,current.owner,current.level!,current.small!)
-      return {...current, revision:current.revision+1,requirement:text(command.requirement),...initialState(current.snapshot,approved,this.now()),approvedBy:approved?actor.id:undefined,draft:null,
+      return {...current, revision:current.revision+1,requirement:text(command.requirement),...this.initialState(current.snapshot,approved),approvedBy:approved?actor.id:undefined,draft:null,
         attempt:undefined,draftDigest:undefined,inspections:[],events:[event(`Goal updated from revision ${current.revision}. Snapshot retained; verification required.`)],issues:[]}
     })
   }
@@ -201,6 +232,7 @@ export class Store {
       }
       if(job.revision!==revision || job.state!=='queued' || !job.approvedBy || !job.owner) return null
       const previous=job.attempt
+      warnIfLate(job,this.now())
       if(previous) job.events.push(event(`Interrupted attempt ${previous.number} (${previous.id}) replaced. Offline checks restart.`))
       job.attempt={id:randomUUID(),number:(previous?.number??0)+1,startedAt:this.now()}
       job.events.push(event(`Offline attempt ${job.attempt.number} claimed.`))

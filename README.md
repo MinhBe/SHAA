@@ -31,6 +31,8 @@ Use one server process and only synthetic data. Do not expose the port, upload r
 
 For a new held draft, the server saves the exact UTF-8 private download and its SHA-256 digest. A department head other than the requester can record **Needs evidence** or **Correction required** against that digest. Refresh history to see notes from another operator. Later notes and issues do not rewrite the download or transfer to a new revision. This is an integrity check, not a signature or an approval. Older drafts without a digest cannot receive inspections.
 
+The local worker runs one review at a time. At admission the queue budgets one second for each outstanding approved review, then adds 15 minutes. This is a rough estimate, not a deadline. An overdue review gets a warning, not cancellation. Waiting for approval or missing input does not consume a slot.
+
 These are simulated roles on **one trusted machine**, not production identity management. Anyone with console access can use all roles. Local applications on the same host must also be trusted; cookies are not isolated by TCP port. Older pilot records without an owner remain in SQLite but are not displayed or automatically reassigned.
 
 ## Scope
