@@ -10,6 +10,7 @@ import type { Input, Review } from './contracts.ts'
 import { start, fetch, tester } from './test-client.ts'
 import { Store } from './store.ts'
 import { capture } from './intake.ts'
+import { review as runOffline } from './workers.ts'
 
 const input: Input = {
   kind: 'folder',
@@ -264,6 +265,101 @@ test('restart rechecks an expired missing-data wait before dispatch',async ()=>{
       assert.equal(stored.body.draft,null)
     } finally {await app.close()}
   } finally {await rm(directory,{recursive:true,force:true})}
+})
+
+test('stop, update and late completion are isolated while another review waits in the slot',async t=>{
+  const gate=Promise.withResolvers<void>()
+  let running:AbortSignal|undefined
+  const inputs:string[]=[]
+  const app=await start(':memory:',async (snapshot,requirement,signal,record)=>{
+    inputs.push(requirement)
+    if(inputs.length===1) {
+      running=signal
+      await gate.promise
+      // A synthetic worker ignores cancellation and returns after Stop.
+      return runOffline(snapshot,requirement,new AbortController().signal)
+    }
+    return runOffline(snapshot,requirement,signal,record)
+  })
+  t.after(async ()=>{gate.resolve();await app.close()})
+  const active=await create(app.url)
+  const queued=await create(app.url)
+  const changing=await create(app.url)
+  const command=(job:Review,action:string)=>request(app.url,`/api/reviews/${job.id}`,{
+    key:randomUUID(),revision:1,action,requirement:'Only replacement work may start',
+  })
+  assert.equal((await command(queued,'stop')).body.state,'stopped')
+  const replacement=(await command(changing,'update')).body
+  assert.equal(replacement.revision,2)
+  assert.equal(running?.aborted,false)
+  assert.equal((await command(active,'stop')).body.attempt.outcome,'cancelled')
+  assert.equal(running?.aborted,true)
+  gate.resolve()
+  assert.equal((await settled(app.url,replacement)).state,'held')
+  assert.deepEqual(inputs,['Review the greeting','Only replacement work may start'])
+  for(const job of [active,queued,changing]) {
+    const original=await settled(app.url,job)
+    assert.equal(original.state,'stopped')
+    assert.equal(original.draft,null)
+  }
+})
+
+test('shutdown aborts active work without dispatching the backlog until restart',async ()=>{
+  const directory=await mkdtemp(join(tmpdir(),'shaa-shutdown-'))
+  const path=join(directory,'reviews.sqlite')
+  try {
+    let calls=0
+    const app=await start(path,async (_snapshot,_requirement,signal)=>{
+      calls++
+      return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+    })
+    const jobs:Review[]=[]
+    try {jobs.push(await create(app.url),await create(app.url))}
+    finally {await app.close()}
+    assert.equal(calls,1)
+    const resumed=await start(path)
+    try {
+      for(const [i,job] of jobs.entries()) {
+        const done=await settled(resumed.url,job)
+        assert.equal(done.state,'held')
+        assert.equal(done.attempt?.number,i===0?2:1)
+      }
+    } finally {await resumed.close()}
+  } finally {await rm(directory,{recursive:true,force:true})}
+})
+
+test('worker death stops only its own execution and never creates a fallback draft',async t=>{
+  let calls=0
+  const app=await start(':memory:',async (...args)=>{
+    if(++calls===1) throw Error('private fixture failure')
+    return runOffline(...args)
+  })
+  t.after(()=>app.close())
+  const failed=await settled(app.url,await create(app.url))
+  assert.equal(failed.state,'stopped')
+  assert.equal(failed.draft,null)
+  assert.equal(failed.draftDigest,undefined)
+  assert.equal(failed.attempt?.outcome,'worker_failed')
+  assert.doesNotMatch(JSON.stringify(failed),/private fixture failure/)
+  assert.equal((await fetch(`${app.url}/api/reviews/${failed.id}/1/report`)).status,409)
+  assert.equal((await settled(app.url,await create(app.url))).state,'held')
+  assert.equal(calls,2)
+})
+
+test('failure to persist a valid draft does not trigger a second finish with fabricated output',async t=>{
+  const finish=Store.prototype.finish
+  let calls=0
+  t.mock.method(Store.prototype,'finish',function(this:Store,...args:Parameters<typeof finish>){
+    if(++calls===1) throw Error('fixture commit failed')
+    return finish.apply(this,args)
+  })
+  const app=await start(':memory:')
+  t.after(()=>app.close())
+  const failed=await settled(app.url,await create(app.url))
+  assert.equal(calls,1)
+  assert.equal(failed.attempt?.outcome,'storage_failed')
+  assert.equal(failed.draft,null)
+  assert.equal(failed.state,'stopped')
 })
 
 test('a claimed attempt interrupted on disk is superseded and documented after restart',async ()=>{

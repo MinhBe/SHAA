@@ -3,7 +3,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { privateReport } from './report.ts'
 import { permits, canRead, canApprove, dataWait } from './policy.ts'
 import type { Actor } from './auth.ts'
-import type { Review, Snapshot, Draft } from './contracts.ts'
+import type { Review, Snapshot, Draft, AttemptFailure } from './contracts.ts'
 
 export class RequestError extends Error {
   status: number
@@ -177,13 +177,13 @@ export class Store {
         return current
       }
       if(command.action==='stop') {
-        if(current.attempt && current.state==='queued') current.attempt.finishedAt=this.now()
+        if(current.attempt && current.state==='queued') Object.assign(current.attempt,{finishedAt:this.now(),outcome:'cancelled'})
         current.state='stopped'; current.events.push(event('Stopped. Pending work invalidated.'))
         return current
       }
       if(command.action!=='update') throw new RequestError('Unknown action.')
       if(current.owner.id!==actor.id) throw new RequestError('Only the requester may update the goal.',403)
-      if(current.attempt && current.state==='queued') current.attempt.finishedAt=this.now()
+      if(current.attempt && current.state==='queued') Object.assign(current.attempt,{finishedAt:this.now(),outcome:'cancelled'})
       if(current.state==='queued'||current.state==='pending'||current.state==='waiting') current.state='stopped'
       current.events.push(event('Superseded by a new goal.'))
       this.save(current)
@@ -218,6 +218,12 @@ export class Store {
     return result.changes===1
   }
   finish(job:Review,draft:Draft):boolean {
+    return this.settle(job,{draft})
+  }
+  fail(job:Review,reason:AttemptFailure):boolean {
+    return this.settle(job,{reason})
+  }
+  private settle(job:Review,result:{draft:Draft}|{reason:AttemptFailure}):boolean {
     return this.transaction(()=>{
       let current:Review
       try { current=this.get(job.id) }
@@ -228,7 +234,17 @@ export class Store {
       if(current.revision!==job.revision || !permits('commit',current.state)) return false
       if(!current.attempt || current.attempt.id!==job.attempt?.id) return false
       current.attempt.finishedAt=this.now()
-      current.draft=draft; current.state='held'
+      if('reason' in result) {
+        current.attempt.outcome=result.reason
+        current.state='stopped'
+        current.events.push(event(result.reason==='worker_failed'
+          ? 'Offline worker failed. No draft produced. Start a new review after investigation.'
+          : 'Storage failed. No draft committed. Check local storage before retrying.'))
+        this.save(current)
+        return true
+      }
+      current.attempt.outcome='completed'
+      current.draft=result.draft; current.state='held'
       current.events.push(event('Offline draft held. Independent verification required.'))
       const body=privateReport(current)
       current.draftDigest=digest(body)

@@ -3,7 +3,8 @@ export type Input = { kind: 'folder' | 'zip' | 'git' | 'diff'; files?: Source[];
 export type Snapshot = { kind?:Input['kind']; patch?:string; files: Source[]; excluded: string[]; digest: string; partial: boolean }
 export type Finding = { path: string; line: number; quote: string; message: string }
 export type Draft = { version?:number; findings: Finding[]; summary: string; warning: string; outcome: 'insufficient' | 'defect'; calls: number; tokens: number | null }
-export type Attempt = {id:string; number:number; startedAt:number; finishedAt?:number}
+export type AttemptFailure = 'storage_failed'|'worker_failed'
+export type Attempt = {id:string; number:number; startedAt:number; finishedAt?:number; outcome?:AttemptFailure|'completed'|'cancelled'}
 export type Inspection = {
   actorId:string; digest:string; decision:'needs_evidence'|'correction_required'; note:string; at:string
 }

@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 export const tester = { id:'tester-1', department:'testing', manager:false } as const
 const cookies=new Map<string,string>()
 
-export async function start(path:string) {
-  const app=await serve(path)
+export async function start(path:string,runner?:typeof import('./workers.ts').review) {
+  const app=await serve(path,0,runner)
   try {
     const code=app.codes.find(c=>c.id===tester.id)?.code
     const response=await globalThis.fetch(app.url+'/api/session',{

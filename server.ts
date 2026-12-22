@@ -10,7 +10,7 @@ import { Store, RequestError, text, canInspect } from './store.ts'
 import { Sessions } from './auth.ts'
 import { FairQueue } from './fair-queue.ts'
 import { canApprove, canRead } from './policy.ts'
-import type { Review, Snapshot } from './contracts.ts'
+import type { Review, Snapshot, AttemptFailure } from './contracts.ts'
 
 const assets=new Map([['/','text/html'],['/index.html','text/html'],['/app.js','text/javascript'],['/style.css','text/css']])
 async function body(req:IncomingMessage,login=false) {
@@ -29,7 +29,7 @@ async function body(req:IncomingMessage,login=false) {
   throw new RequestError(login?'Expected JSON with an operator code.':'Expected JSON with a request key.')
 }
 
-export async function start(path:string,port=0) {
+export async function start(path:string,port=0,runner:typeof review=review) {
   const db=new Store(path)
   const sessions=new Sessions()
   // One trusted loopback host. Never use forwarded addresses or retain submitted codes.
@@ -47,19 +47,35 @@ export async function start(path:string,port=0) {
     const entry=queue.take()
     if(!entry) return
     const {key,value:ref}=entry
-    const job=db.claim(ref.id,ref.revision)
+    let job:Review|null
+    try {job=db.claim(ref.id,ref.revision)} catch {
+      console.warn('Could not claim queued work. Check storage and restart to recover.')
+      setImmediate(pump); return
+    }
     if(!job) { setImmediate(pump); return }
     const controller=new AbortController()
-    const work=review(job.snapshot,job.requirement,controller.signal,stage=>{
-      if(!db.recordStage(job,stage)) controller.abort()
-      controller.signal.throwIfAborted()
-    }).then(draft=>{
-      if(!controller.signal.aborted) db.finish(job,draft)
-    }).catch(()=>{
-      if(!controller.signal.aborted) db.finish(job,{summary:'Offline review interrupted.',findings:[],
-        outcome:'insufficient',warning:'SHALLOW_VERIFICATION: review unavailable',calls:0,tokens:null})
-    }).finally(()=>{active=undefined; setImmediate(pump)})
+    const work=execute(job,controller).finally(()=>{active=undefined; setImmediate(pump)})
     active={key,controller,work}
+  }
+  async function execute(job:Review,controller:AbortController) {
+    const {signal}=controller
+    let reason:AttemptFailure='worker_failed'
+    try {
+      const draft=await runner(job.snapshot,job.requirement,signal,stage=>{
+        signal.throwIfAborted()
+        reason='storage_failed'
+        if(!db.recordStage(job,stage)) controller.abort()
+        signal.throwIfAborted()
+        reason='worker_failed'
+      })
+      signal.throwIfAborted()
+      reason='storage_failed'
+      db.finish(job,draft)
+    } catch {
+      if(signal.aborted) return
+      try { db.fail(job,reason) }
+      catch { console.warn('Could not record interrupted work. Check storage and restart to recover.') }
+    }
   }
   let url=''
   const server=createServer({requestTimeout:15000},async(req,res)=>{
