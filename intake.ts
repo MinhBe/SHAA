@@ -193,5 +193,5 @@ export function capture(input: Input): Snapshot {
     }
   }
   check(regular.size, 'No files supplied')
-  return { files, excluded, digest: hash.digest('hex'), partial: excluded.length > 0, ...original }
+  return { kind:input.kind, files, excluded, digest: hash.digest('hex'), partial: excluded.length > 0, ...original }
 }

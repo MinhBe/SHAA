@@ -67,6 +67,7 @@ function template({ snapshot }: Job, findings: Finding[], version: number): Draf
     : snapshot.partial || snapshot.excluded.length ? 'Partial scope.' : 'Supplied scope only.'
   return {
     warning, findings, outcome: 'insufficient', calls: 0, tokens: null,
+    version,
     summary: `Offline report v${version}. ${findings.length} possible issues. ${coverage} Limited Python/C logic and style checks; requirement compliance unverified. ${disclaimer}`,
   }
 }
