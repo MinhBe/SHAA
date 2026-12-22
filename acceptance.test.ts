@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { test } from 'node:test'
+import type { Input, Review } from './contracts.ts'
+import { start } from './server.ts'
+
+const input: Input = {
+  kind: 'folder',
+  files: [{ path: 'example.py', text: 'def greet():\n    return "hello"\n' }],
+}
+
+async function request(url: string, path: string, body?: object, origin?: string) {
+  const response = await fetch(`${url}${path}`, body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) },
+    body: JSON.stringify(body),
+  })
+  return { response, body: await response.json() }
+}
+
+async function create(url: string, key = randomUUID()) {
+  const result = await request(url, '/api/reviews', { key, requirement: 'Review the greeting', input })
+  assert.ok(result.response.ok, `create failed: ${JSON.stringify(result.body)}`)
+  return result.body as Review
+}
+
+async function settled(url: string, review: Review): Promise<Review> {
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    const result = await request(url, `/api/reviews/${review.id}/${review.revision}`)
+    assert.equal(result.response.status, 200)
+    const current = result.body as Review
+    if (current.state !== 'queued') return current
+    await delay(25)
+  }
+  assert.fail(`review ${review.id}/${review.revision} stayed queued`)
+}
+
+test('creation is idempotent and conflicting reuse is rejected', async () => {
+  const app = await start(':memory:')
+  try {
+    const key = randomUUID()
+    const first = await create(app.url, key)
+    const replay = await create(app.url, key)
+    assert.equal(replay.id, first.id)
+    assert.equal(replay.revision, first.revision)
+    const conflict = await request(app.url, '/api/reviews', {
+      key, requirement: 'A different requirement', input,
+    })
+    assert.equal(conflict.response.status, 409)
+    assert.equal(typeof conflict.body.error, 'string')
+    const list = await request(app.url, '/api/reviews')
+    assert.equal(list.response.status, 200)
+    assert.equal(list.body.length, 1)
+    assert.equal(list.body[0].id, first.id)
+  } finally {
+    await app.close()
+  }
+})
+
+test('updates preserve history, reject stale writes, and record an issue', async () => {
+  const app = await start(':memory:')
+  try {
+    const original = await settled(app.url, await create(app.url))
+    const key = randomUUID()
+    const update = { key, revision: original.revision, action: 'update', requirement: 'Review the revised requirement' }
+    const changed = await request(app.url, `/api/reviews/${original.id}`, update)
+    assert.ok(changed.response.ok, JSON.stringify(changed.body))
+    const next = changed.body as Review
+    assert.equal(next.id, original.id)
+    assert.ok(next.revision > original.revision)
+    assert.equal(next.requirement, update.requirement)
+    const replay = await request(app.url, `/api/reviews/${original.id}`, update)
+    assert.ok(replay.response.ok)
+    assert.equal(replay.body.revision, next.revision)
+    const reused = await request(app.url, `/api/reviews/${original.id}`, { ...update, requirement: 'Conflicting replay' })
+    assert.equal(reused.response.status, 409)
+    assert.equal(typeof reused.body.error, 'string')
+
+    const stale = await request(app.url, `/api/reviews/${original.id}`, {
+      key: randomUUID(), revision: original.revision, action: 'stop',
+    })
+    assert.equal(stale.response.status, 409)
+    assert.equal(typeof stale.body.error, 'string')
+    const history = await request(app.url, `/api/reviews/${original.id}/${original.revision}`)
+    assert.equal(history.response.status, 200)
+    assert.equal(history.body.requirement, original.requirement)
+    assert.equal(history.body.revision, original.revision)
+
+    const current = await settled(app.url, next)
+    const issue = await request(app.url, `/api/reviews/${original.id}`, {
+      key: randomUUID(), revision: current.revision, action: 'issue', level: 2, message: 'Synthetic issue',
+    })
+    assert.ok(issue.response.ok, JSON.stringify(issue.body))
+    assert.ok(issue.body.issues.some((item: { level: number; message: string; due: string }) =>
+      item.level === 2 && item.message === 'Synthetic issue' && typeof item.due === 'string' && item.due.length > 0))
+    const list = await request(app.url, '/api/reviews')
+    assert.equal(list.body.length, 1)
+    assert.equal(list.body[0].revision, issue.body.revision)
+  } finally {
+    await app.close()
+  }
+})
+
+test('stop changes the current review and prevents stale writes', async () => {
+  const app = await start(':memory:')
+  try {
+    const review = await create(app.url)
+    const stopped = await request(app.url, `/api/reviews/${review.id}`, {
+      key: randomUUID(), revision: review.revision, action: 'stop',
+    })
+    assert.ok(stopped.response.ok, JSON.stringify(stopped.body))
+    assert.equal(stopped.body.state, 'stopped')
+    const stale = await request(app.url, `/api/reviews/${review.id}`, {
+      key: randomUUID(), revision: review.revision, action: 'update', requirement: 'Stale change',
+    })
+    assert.equal(stale.response.status, 409)
+    assert.equal(typeof stale.body.error, 'string')
+    const stored = await request(app.url, `/api/reviews/${review.id}/${stopped.body.revision}`)
+    assert.equal(stored.body.state, 'stopped')
+  } finally {
+    await app.close()
+  }
+})
+
+test('a browser from a different origin cannot mutate reviews', async () => {
+  const app = await start(':memory:')
+  try {
+    const denied = await request(app.url, '/api/reviews', {
+      key: randomUUID(), requirement: 'Review the greeting', input,
+    }, 'http://example.invalid')
+    assert.equal(denied.response.status, 403)
+    assert.equal(typeof denied.body.error, 'string')
+    const list = await request(app.url, '/api/reviews')
+    assert.deepEqual(list.body, [])
+  } finally {
+    await app.close()
+  }
+})
+
+test('reviews and revision history survive a database restart', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'shaa-acceptance-'))
+  const database = join(directory, 'reviews.sqlite')
+  try {
+    const first = await start(database)
+    let original: Review
+    let latest: Review
+    try {
+      original = await settled(first.url, await create(first.url))
+      const result = await request(first.url, `/api/reviews/${original.id}`, {
+        key: randomUUID(), revision: original.revision, action: 'update', requirement: 'Persisted revision',
+      })
+      assert.ok(result.response.ok, JSON.stringify(result.body))
+      latest = await settled(first.url, result.body as Review)
+    } finally {
+      await first.close()
+    }
+    const second = await start(database)
+    try {
+      const list = await request(second.url, '/api/reviews')
+      assert.equal(list.response.status, 200)
+      assert.equal(list.body.length, 1)
+      assert.equal(list.body[0].id, latest.id)
+      assert.equal(list.body[0].revision, latest.revision)
+      assert.equal(list.body[0].requirement, 'Persisted revision')
+      const history = await request(second.url, `/api/reviews/${original.id}/${original.revision}`)
+      assert.equal(history.response.status, 200)
+      assert.equal(history.body.requirement, original.requirement)
+      assert.deepEqual(history.body.snapshot, original.snapshot)
+    } finally {
+      await second.close()
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
