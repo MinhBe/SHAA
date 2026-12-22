@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import type { Input, Review } from './contracts.ts'
-import { start } from './server.ts'
+import { start, fetch, tester } from './test-client.ts'
 import { Store } from './store.ts'
 import { capture } from './intake.ts'
 
@@ -25,7 +25,7 @@ async function request(url: string, path: string, body?: object, origin?: string
 }
 
 async function create(url: string, key = randomUUID()) {
-  const result = await request(url, '/api/reviews', { key, requirement: 'Review the greeting', input })
+  const result = await request(url, '/api/reviews', { key, level:1, small:true, requirement: 'Review the greeting', input })
   assert.ok(result.response.ok, `create failed: ${JSON.stringify(result.body)}`)
   return result.body as Review
 }
@@ -69,7 +69,7 @@ test('creation is idempotent and conflicting reuse is rejected', async () => {
     assert.equal(replay.id, first.id)
     assert.equal(replay.revision, first.revision)
     const conflict = await request(app.url, '/api/reviews', {
-      key, requirement: 'A different requirement', input,
+      key, level:1, small:true, requirement: 'A different requirement', input,
     })
     assert.equal(conflict.response.status, 409)
     assert.equal(typeof conflict.body.error, 'string')
@@ -168,7 +168,7 @@ test('restart picks up unfinished reviews and records real offline stages once',
   const database = join(directory, 'reviews.sqlite')
   try {
     const db = new Store(database)
-    const queued = [1,2].map(n => db.create(randomUUID(), `intent-${n}`, `Check ${n}`, capture(input)))
+    const queued = [1,2].map(n => db.create(randomUUID(), `intent-${n}`, `Check ${n}`, capture(input),tester,1,true))
     db.close()
     const app = await start(database)
     try {
@@ -184,6 +184,33 @@ test('restart picks up unfinished reviews and records real offline stages once',
       }
     } finally { await app.close() }
   } finally { await rm(directory, { recursive:true, force:true }) }
+})
+
+test('restart neither runs pending work nor loses the requester or snapshot', async () => {
+  const directory=await mkdtemp(join(tmpdir(),'shaa-approval-'))
+  const path=join(directory,'reviews.sqlite')
+  try {
+    const first=await start(path)
+    let pending:Review
+    try {
+      const response=await request(first.url,'/api/reviews',{key:randomUUID(),level:2,small:false,requirement:'Review',input})
+      assert.equal(response.response.status,200)
+      pending=response.body
+      assert.equal(pending.state,'pending')
+    } finally { await first.close() }
+    const second=await start(path)
+    try {
+      const endpoint=`/api/reviews/${pending.id}`
+      const stored=await request(second.url,endpoint)
+      assert.deepEqual(stored.body,pending)
+      const status=await fetch(`${second.url}${endpoint}/1/status`)
+      assert.equal(await status.text(),'PENDING | RUN_APPROVAL_REQUIRED')
+      const stopped=await request(second.url,endpoint,{key:randomUUID(),revision:1,action:'stop'})
+      assert.equal(stopped.body.state,'stopped')
+      assert.equal(stopped.body.draft,null)
+      assert.equal((await request(second.url,endpoint,{key:randomUUID(),revision:1,action:'approve'})).response.status,409)
+    } finally { await second.close() }
+  } finally { await rm(directory,{recursive:true,force:true}) }
 })
 
 test('reviews and revision history survive a database restart', async () => {

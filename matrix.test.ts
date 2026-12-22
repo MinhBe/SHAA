@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32 } from 'node:zlib'
 import type { Input, Review, Source } from './contracts.ts'
-import { start } from './server.ts'
+import { start, fetch } from './test-client.ts'
 
 function archive(source: Source) {
   const name = Buffer.from(source.path)
@@ -45,7 +45,7 @@ async function submit(url: string, input: Input) {
   const endpoint = `${url}/api/reviews`
   const response = await fetch(endpoint, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key: randomUUID(), requirement: 'Avoid division by zero.', input }),
+    body: JSON.stringify({ key: randomUUID(), level:1, small:true, requirement: 'Avoid division by zero.', input }),
   })
   const created = await response.json() as Review
   assert.ok(response.ok, JSON.stringify(created))

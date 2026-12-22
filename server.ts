@@ -7,27 +7,32 @@ import { capture } from './intake.ts'
 import { review } from './workers.ts'
 import { privateReport, publicStatus } from './report.ts'
 import { Store, RequestError, text } from './store.ts'
+import { Sessions } from './auth.ts'
+import { canApprove, canRead } from './policy.ts'
 import type { Review, Snapshot } from './contracts.ts'
 
 const assets=new Map([['/','text/html'],['/index.html','text/html'],['/app.js','text/javascript'],['/style.css','text/css']])
-async function body(req:IncomingMessage) {
+async function body(req:IncomingMessage,login=false) {
   if(req.headers['content-type']?.split(';')[0] !== 'application/json') throw new RequestError('JSON required.',415)
   const data:Buffer[]=[]
   let size=0
   for await(const chunk of req.iterator({destroyOnReturn:false})) {
     size+=chunk.length
-    if(size>6*1024*1024) throw new RequestError('Request exceeds 6 MiB.',413)
+    if(size>(login?1024:6*1024*1024)) throw new RequestError('Request too large.',413)
     data.push(chunk)
   }
   try {
     const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(data)))
-    if(typeof value?.key==='string' && /^[a-zA-Z0-9_-]{8,128}$/.test(value.key)) return value
+    if(login ? typeof value?.code==='string' : typeof value?.key==='string' && /^[a-zA-Z0-9_-]{8,128}$/.test(value.key)) return value
   } catch { /* Do not echo parser output or submitted content. */ }
-  throw new RequestError('Expected JSON with a request key.')
+  throw new RequestError(login?'Expected JSON with an operator code.':'Expected JSON with a request key.')
 }
 
 export async function start(path:string,port=0) {
   const db=new Store(path)
+  const sessions=new Sessions()
+  // One trusted loopback host. Never use forwarded addresses or retain submitted codes.
+  const loginFailures:number[]=[]
   const queue=new Map<string,Pick<Review,'id'|'revision'>>()
   let active: {key:string; controller:AbortController; work:Promise<void>} | undefined
   let closing=false
@@ -43,8 +48,13 @@ export async function start(path:string,port=0) {
     if(!entry) return
     const [key,ref]=entry
     queue.delete(key)
-    const job=db.get(ref.id,ref.revision)
-    if(job.state!=='queued') { setImmediate(pump); return }
+    let job:Review
+    try { job=db.get(ref.id,ref.revision) }
+    catch(error) {
+      if(error instanceof RequestError && error.status===404) { setImmediate(pump); return }
+      throw error
+    }
+    if(job.state!=='queued'||!job.owner||!job.approvedBy) { setImmediate(pump); return }
     const controller=new AbortController()
     const work=review(job.snapshot,job.requirement,controller.signal,stage=>{
       if(!db.recordStage(job,stage)) controller.abort()
@@ -73,11 +83,46 @@ export async function start(path:string,port=0) {
         const file=await readFile(new URL('./web'+(route==='/'?'/index.html':route),import.meta.url))
         res.setHeader('Content-Type',type+'; charset=utf-8'); res.end(file); return
       }
+      const token=req.headers.cookie?.match(/(?:^|;\s*)shaa=([a-f0-9]{64})(?:;|$)/)?.[1]??''
+      const actor=sessions.resolve(token)
+      if(route==='/api/session') {
+        const flags='HttpOnly; SameSite=Strict; Path=/api'
+        if(req.method==='GET') { res.end(JSON.stringify({actor})); return }
+        if(req.method==='DELETE') {
+          sessions.logout(token)
+          res.setHeader('Set-Cookie',`shaa=; Max-Age=0; ${flags}`)
+          res.end(JSON.stringify({actor:null})); return
+        }
+        if(req.method!=='POST') throw new RequestError('Method not allowed.',405)
+        const {code}=await body(req,true)
+        const now=Date.now()
+        while(loginFailures.length && loginFailures[0]<=now) loginFailures.shift()
+        if(loginFailures.length>=12) {
+          const seconds=Math.ceil((loginFailures[0]-now)/1000)
+          res.setHeader('Retry-After',String(seconds))
+          throw new RequestError(`Too many unsuccessful logins. Try again in ${seconds} seconds.`,429)
+        }
+        const next=sessions.login(code)
+        if(!next) {
+          loginFailures.push(now+60_000)
+          throw new RequestError('Invalid operator code.',401)
+        }
+        sessions.logout(token)
+        res.setHeader('Set-Cookie',`shaa=${next}; ${flags}`)
+        res.end(JSON.stringify({actor:sessions.resolve(next)})); return
+      }
+      if(!actor) throw new RequestError('Sign in first.',401)
+      const view=(record:Review)=>{
+        if(!record.owner || !canRead(actor,record.owner)) throw new RequestError('Review not found.',404)
+        return {...record,
+          canUpdate:record.state!=='stopped' && record.owner.id===actor.id && db.isLatest(record),
+          canApprove:record.state==='pending' && canApprove(actor,record.owner,record.level!,record.small!)}
+      }
       const match=/^\/api\/reviews(?:\/([a-f0-9-]{36})(?:\/(\d{1,9})(?:\/(report|status))?)?)?$/.exec(route)
       if(!match) throw new RequestError('Not found.',404)
       const [,id,rev,download]=match
       if(download && req.method==='GET') {
-        const saved=db.get(id,Number(rev))
+        const saved=view(db.get(id,Number(rev)))
         if(download==='report' && !saved.draft) throw new RequestError('Draft not available.',409)
         const content=download==='report'?privateReport(saved):publicStatus(saved)
         res.setHeader('Content-Type','text/plain; charset=utf-8')
@@ -85,14 +130,16 @@ export async function start(path:string,port=0) {
         res.end(content); return
       }
       if(req.method==='GET') {
-        res.end(JSON.stringify(id?db.get(id,rev?Number(rev):undefined):db.list())); return
+        res.end(JSON.stringify(id?view(db.get(id,rev?Number(rev):undefined)):db.list(actor))); return
       }
       if(req.method!=='POST'||rev) throw new RequestError('Method not allowed.',405)
       const command=await body(req)
+      if(!sessions.resolve(token)) throw new RequestError('Sign in first.',401)
+      const key=`${actor.id}:${command.key}`
       const hash=createHash('sha256').update(JSON.stringify([route,command])).digest('hex')
       let result:Review
       if(id) {
-        result=db.action(id,command.key,hash,command)
+        result=db.action(id,key,hash,command,actor)
         if(command.action==='stop'||command.action==='update') {
           const key=`${id}/${command.revision}`
           queue.delete(key)
@@ -103,9 +150,9 @@ export async function start(path:string,port=0) {
         let snapshot:Snapshot
         try { snapshot=capture(command.input) }
         catch { throw new RequestError('Invalid or unsupported input. Check paths, size and format.') }
-        result=db.create(command.key,hash,requirement,snapshot)
+        result=db.create(key,hash,requirement,snapshot,actor,command.level,command.small)
       }
-      res.end(JSON.stringify(result)); dispatch(result)
+      res.end(JSON.stringify(view(result))); dispatch(result)
     } catch(e) {
       res.statusCode=e instanceof RequestError?e.status:500
       res.end(JSON.stringify({error:e instanceof RequestError?e.message:'Local request failed.'}))
@@ -117,7 +164,7 @@ export async function start(path:string,port=0) {
   if(!address || typeof address==='string') throw new Error('Invalid bind address')
   url=`http://127.0.0.1:${address.port}`
   for(const job of db.list().reverse()) dispatch(job)
-  return {url, async close(){
+  return {url,codes:sessions.codes(), async close(){
     await new Promise<void>(resolve=>server.close(()=>resolve()))
     closing=true
     active?.controller.abort()
@@ -130,4 +177,6 @@ if(import.meta.main) {
   const {fileURLToPath}=await import('node:url')
   const app=await start(fileURLToPath(new URL('./.local/reviews.sqlite',import.meta.url)),18631)
   console.log(`SHAA · synthetic offline pilot · ${app.url}`)
+  if(process.stdout.isTTY) console.table(app.codes)
+  else console.log('Operator codes hidden. Start in an interactive terminal to sign in.')
 }

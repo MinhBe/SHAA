@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { permits } from './policy.ts'
+import { permits, canRead, canApprove } from './policy.ts'
+import type { Actor } from './auth.ts'
 import type { Review, Snapshot, Draft } from './contracts.ts'
 
 export class RequestError extends Error {
@@ -16,7 +17,9 @@ function event(message:string) { return `${new Date().toISOString()} · ${messag
 
 export class Store {
   private db: DatabaseSync
-  constructor(path:string) {
+  private now:()=>number
+  constructor(path:string,now:()=>number=Date.now) {
+    this.now=now
     this.db = new DatabaseSync(path)
     this.db.exec(`PRAGMA busy_timeout=2000;
       CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -35,15 +38,21 @@ export class Store {
   }
   get(id:string, revision?:number):Review {
     const row=this.db.prepare(`SELECT r.data,s.data AS snapshot FROM revisions r JOIN snapshots s ON s.id=r.id
-      WHERE r.id=? AND (? IS NULL OR r.rev=?) ORDER BY rev DESC LIMIT 1`).get(id,revision??null,revision??null)
+      WHERE r.id=? AND (? IS NULL OR r.rev=?) AND json_extract(r.data,'$.expiresAt')>?
+      ORDER BY rev DESC LIMIT 1`).get(id,revision??null,revision??null,this.now())
     if(!row) throw new RequestError('Review not found.',404)
     return {...JSON.parse(String(row.data)),snapshot:JSON.parse(String(row.snapshot))}
   }
-  list():Pick<Review,'id'|'revision'|'state'|'requirement'>[] {
-    return this.db.prepare(`SELECT id, rev AS revision, json_extract(data,'$.state') AS state,
+  list(actor?:Actor):Pick<Review,'id'|'revision'|'state'|'requirement'>[] {
+    return this.db.prepare(`SELECT id, rev AS revision, json_extract(data,'$.state') AS state, json_extract(data,'$.owner') AS owner,
       substr(json_extract(data,'$.requirement'),1,48) AS requirement FROM revisions r
-      WHERE rev=(SELECT max(rev) FROM revisions WHERE id=r.id) ORDER BY r.rowid DESC`).all()
+      WHERE rev=(SELECT max(rev) FROM revisions WHERE id=r.id) AND json_extract(data,'$.expiresAt')>?
+      ORDER BY r.rowid DESC`).all(this.now())
+      .filter(row=>row.owner && (!actor || canRead(actor,JSON.parse(String(row.owner)))))
       .map(row=>({id:String(row.id),revision:Number(row.revision),state:row.state as Review['state'],requirement:String(row.requirement)}))
+  }
+  isLatest(record:Review):boolean {
+    return this.db.prepare('SELECT max(rev) AS rev FROM revisions WHERE id=?').get(record.id)?.rev===record.revision
   }
   private once(key:string, hash:string, apply:()=>Review):Review {
     return this.transaction(()=>{
@@ -58,23 +67,35 @@ export class Store {
       return result
     })
   }
-  create(key:string,hash:string,requirement:string,snapshot:Snapshot):Review {
+  create(key:string,hash:string,requirement:string,snapshot:Snapshot,actor:Actor,level:number,small:boolean):Review {
+    if(![1,2,3,4].includes(level)||typeof small!=='boolean') throw new RequestError('Choose a level and task size.')
+    const owner={id:actor.id,department:actor.department}
+    const approved=canApprove(actor,owner,level,small)
     return this.once(key,hash,()=>{
       const id=randomUUID()
       this.db.prepare('INSERT INTO snapshots VALUES(?,?)').run(id,JSON.stringify(snapshot))
-      return {id,revision:1,requirement:text(requirement),snapshot,state:'queued',draft:null,issues:[],
-        events:[event(`Captured ${snapshot.files.length} files. Offline review queued.`)]}
+      return {id,revision:1,requirement:text(requirement),snapshot,owner,level,small,approvedBy:approved?actor.id:undefined,
+        state:approved?'queued':'pending',draft:null,issues:[],expiresAt:this.now()+30*86400000,
+        events:[event(`Captured ${snapshot.files.length} files. ${approved?'Run approved by requester.':'Waiting for run approval.'}`)]}
     })
   }
-  action(id:string,key:string,hash:string,command:Record<string,unknown>):Review {
+  action(id:string,key:string,hash:string,command:Record<string,unknown>,actor:Actor):Review {
     return this.once(key,hash,()=>{
       const current=this.get(id)
+      if(!current.owner || !canRead(actor,current.owner)) throw new RequestError('Review not found.',404)
       if(current.revision!==command.revision) throw new RequestError('Revision changed. Reload first.',409)
-      if(!permits(command.action,current.state)) throw new RequestError('Action unavailable for this state.',409)
+      if(command.action==='approve' && current.state==='pending') {
+        if(!canApprove(actor,current.owner,current.level!,current.small!)) throw new RequestError('A separate department head must approve this run.',403)
+        current.approvedBy=actor.id
+        current.state='queued'
+        current.events.push(event(`Run approved by ${actor.id}.`))
+        return current
+      }
+      if(current.state==='pending' ? !['stop','update','issue'].includes(String(command.action)) : !permits(command.action,current.state)) throw new RequestError('Action unavailable for this state.',409)
       if(command.action==='issue') {
         const level=command.level
         if(typeof level!=='number'||![1,2,3,4].includes(level)) throw new RequestError('Invalid issue level.')
-        current.issues.push({level,message:text(command.message),due:new Date(Date.now()+30*86400000).toISOString()})
+        current.issues.push({level,message:text(command.message),due:new Date(this.now()+30*86400000).toISOString()})
         current.events.push(event('Issue recorded.'))
         return current
       }
@@ -83,23 +104,30 @@ export class Store {
         return current
       }
       if(command.action!=='update') throw new RequestError('Unknown action.')
-      if(current.state==='queued') current.state='stopped'
+      if(current.owner.id!==actor.id) throw new RequestError('Only the requester may update the goal.',403)
+      if(current.state==='queued'||current.state==='pending') current.state='stopped'
       current.events.push(event('Superseded by a new goal.'))
       this.save(current)
-      return {...current, revision:current.revision+1,requirement:text(command.requirement),state:'queued',draft:null,
+      const approved=canApprove(actor,current.owner,current.level!,current.small!)
+      return {...current, revision:current.revision+1,requirement:text(command.requirement),state:approved?'queued':'pending',approvedBy:approved?actor.id:undefined,draft:null,
         events:[event(`Goal updated from revision ${current.revision}. Snapshot retained; verification required.`)],issues:[]}
     })
   }
   recordStage(job:Review,stage:string):boolean {
     const result=this.db.prepare(`UPDATE revisions SET data=json_insert(data,'$.events[#]',?)
       WHERE id=? AND rev=? AND json_extract(data,'$.state')='queued'
-      AND rev=(SELECT max(rev) FROM revisions WHERE id=?)`)
-      .run(event(stage),job.id,job.revision,job.id)
+      AND rev=(SELECT max(rev) FROM revisions WHERE id=?) AND json_extract(data,'$.expiresAt')>?`)
+      .run(event(stage),job.id,job.revision,job.id,this.now())
     return result.changes===1
   }
   finish(job:Review,draft:Draft):boolean {
     return this.transaction(()=>{
-      const current=this.get(job.id)
+      let current:Review
+      try { current=this.get(job.id) }
+      catch(error) {
+        if(error instanceof RequestError && error.status===404) return false
+        throw error
+      }
       if(current.revision!==job.revision || !permits('commit',current.state)) return false
       current.draft=draft; current.state='held'
       current.events.push(event('Offline draft held. Independent verification required.'))
