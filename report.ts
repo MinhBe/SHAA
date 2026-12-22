@@ -1,5 +1,6 @@
 import type { Review } from './contracts.ts'
 import { citationChecker } from './evidence.ts'
+import { diffEvidence } from './intake.ts'
 
 // JSON string quoting keeps untrusted line breaks and control characters within a field.
 const value = (text: string) => JSON.stringify(text)
@@ -9,6 +10,26 @@ function languageHint(path: string): string {
   if (/\.c$/i.test(path)) return 'C (file extension)'
   if (/\.h$/i.test(path)) return 'C/C++ header (file extension; ambiguous)'
   return 'unknown'
+}
+
+function coverageLines({snapshot,draft}:Review):string[] {
+  if(!draft?.scanned) return ['Detailed reviewed and unread ranges, truncation and tool-failure records: not recorded; any recorded scope limitations appear in the summary, exclusions and activity.']
+  const cursors=new Map(draft.scanned.map(item=>[item.path,item.through]))
+  const diff=snapshot.kind==='diff'||snapshot.patch!==undefined
+  const ranges=diff && snapshot.patch ? diffEvidence(snapshot.patch).ranges : undefined
+  const rows=['Local rule scan only; not evidence of requirement compliance. Unread ranges refer to supplied current lines only.']
+  for(const {path,text} of snapshot.files) {
+    if(diff && !path.startsWith('new/')) {rows.push(`- ${value(path)}; removed side excluded from current-code scan.`);continue}
+    const through=cursors.get(path)??0
+    const read:string[]=[], unread:string[]=[]
+    const last=diff || !text ? 0 : text.split(/\r\n?|\n/).length-Number(/[\r\n]$/.test(text))
+    for(const [start,end] of ranges?.get(path)??(last?[[1,last]]:[])) {
+      if(start<=through) read.push(`${start}-${Math.min(end,through)}`)
+      if(end>through) unread.push(`${Math.max(start,through+1)}-${end}`)
+    }
+    rows.push(`- ${value(path)}; rule-scanned: ${read.join(', ')||'none'}; unread: ${unread.join(', ')||'none'}`)
+  }
+  return rows
 }
 
 export function privateReport(review: Review): string {
@@ -79,7 +100,7 @@ export function privateReport(review: Review): string {
     ...(review.snapshot.files.length ? review.snapshot.files.map(file => `- ${value(file.path)}; language hint: ${languageHint(file.path)}`) : ['- No files recorded; language unknown.']),
     'Exclusions:',
     ...(review.snapshot.excluded.length ? review.snapshot.excluded.map(item => `- ${value(item)}`) : ['- None recorded; completeness is unknown.']),
-    'Detailed reviewed and unread ranges, truncation and tool-failure records: not recorded; any recorded scope limitations appear in the summary, exclusions and activity.',
+    ...coverageLines(review),
     '', 'Provenance',
     ...(attempt ? [
       `Offline attempt ${attempt.number}: ${attempt.id}`,

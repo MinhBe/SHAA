@@ -2,7 +2,7 @@ import { setImmediate } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { retryFailure } from './policy.ts'
 import { citationChecker } from './evidence.ts'
-import type { Draft, Finding, Snapshot } from './contracts.ts'
+import type { Draft, Finding, Snapshot, ScanProgress } from './contracts.ts'
 
 const warning = 'SHALLOW_VERIFICATION: offline rule checks only; no independent model verification. Independent human review required.'
 const disclaimer = 'Static review only. The submitted code was not executed. No tests were run on it.'
@@ -36,7 +36,7 @@ function codeReader(python: boolean) {
 }
 
 type Job = { snapshot: Snapshot; requirement: string }
-async function scan({ snapshot }: Job, signal: AbortSignal): Promise<Finding[]> {
+async function scan({ snapshot }: Job, signal: AbortSignal, progress?:ScanProgress): Promise<Finding[]> {
   const findings: Finding[] = []
   for (const { path, text } of snapshot.files) {
     if ((snapshot.kind==='diff' || snapshot.patch!==undefined) && !path.startsWith('new/')) continue
@@ -44,6 +44,9 @@ async function scan({ snapshot }: Job, signal: AbortSignal): Promise<Finding[]> 
     if (!python && !/\.[ch]$/i.test(path)) continue
     const read = codeReader(python)
     const lines = text.split(/\r\n?|\n/)
+    if(snapshot.kind!=='diff' && snapshot.patch===undefined && lines.at(-1)==='') lines.pop()
+    const cursor={path,through:0}
+    progress?.push(cursor)
     for (const [index, quote] of lines.entries()) {
       if (index % 1024 === 0) await setImmediate(undefined, { signal })
       const code = read(quote)
@@ -58,18 +61,19 @@ async function scan({ snapshot }: Job, signal: AbortSignal): Promise<Finding[]> 
         add('style: Nonstandard whitespace obscures changes. Remove trailing spaces and use spaces for Python indentation.')
       if (!python && /\b(?:if|while|for|switch)\(/.test(code))
         add('style: Add a space before the opening parenthesis to distinguish control flow from a function call.')
+      cursor.through=index+1
       if (findings.length >= maxFindings) return findings.slice(0, maxFindings)
     }
   }
   return findings
 }
 
-function template({ snapshot }: Job, findings: Finding[], version: number): Draft {
+function template({ snapshot }: Job, findings: Finding[], version: number, scanned:ScanProgress): Draft {
   const coverage = findings.length >= maxFindings ? 'Finding limit reached; coverage incomplete.'
     : snapshot.partial || snapshot.excluded.length ? 'Partial scope.' : 'Supplied scope only.'
   return {
     warning, findings, outcome: 'insufficient', calls: 0, tokens: null,
-    version,
+    version, scanned,
     summary: `Offline report v${version}. ${findings.length} possible issues. ${coverage} Limited Python/C logic and style checks; requirement compliance unverified. ${disclaimer}`,
   }
 }
@@ -81,7 +85,7 @@ type Roles = {
   build: (job: Job, signal: AbortSignal, attempt: number) => Result<Finding[]>
   verify: (job: Job, assessment: Finding[], candidate: Finding[]) => Result<Verdict>
   report: (draft: Draft, version: number) => Result<Draft>
-  final: (job: Job, draft: Draft, version: number, assessment: Finding[]) => Result<Verdict>
+  final: (job: Job, draft: Draft, version: number, assessment: Finding[], scanned:ScanProgress) => Result<Verdict>
 }
 
 function held(stage: string, reason: string): Draft {
@@ -95,10 +99,10 @@ function held(stage: string, reason: string): Draft {
 // PASS here only means the local consistency gate matched, never release authority.
 const offline: Roles = {
   assess: scan,
-  build: scan,
+  build: (job,signal) => scan(job,signal),
   verify: (_, assessment, candidate) => isDeepStrictEqual(assessment, candidate) ? 'PASS' : 'FAIL',
   report: draft => draft,
-  final: (job, draft, version, assessment) => isDeepStrictEqual(draft, template(job, assessment, version)) ? 'PASS' : 'FAIL',
+  final: (job, draft, version, assessment, scanned) => isDeepStrictEqual(draft, template(job, assessment, version, scanned)) ? 'PASS' : 'FAIL',
 }
 
 // Per-runner overrides keep doubles out of other reviews; no global provider switch.
@@ -110,9 +114,10 @@ export function offlineReview(overrides: Partial<Roles> = {}) {
     const job = structuredClone({ snapshot, requirement })
     // The verifier commits an assessment before it can see a builder answer.
     record('Offline assessment started.')
-    const assessment = structuredClone(await roles.assess(structuredClone(job), signal))
+    const scanned:ScanProgress=[]
+    const assessment = roles.assess===scan ? await scan(job,signal,scanned) : structuredClone(await roles.assess(structuredClone(job), signal))
     signal.throwIfAborted()
-    const expected = roles.assess === scan ? assessment : await scan(job, signal)
+    const expected = roles.assess === scan ? assessment : await scan(job, signal,scanned)
     if (!isDeepStrictEqual(assessment, expected)) return held('Disputed assessment', 'INSUFFICIENT_EVIDENCE')
     if (expected.length && !expected.every(citationChecker(job.snapshot))) return held('Source citation', 'INSUFFICIENT_EVIDENCE')
 
@@ -129,13 +134,13 @@ export function offlineReview(overrides: Partial<Roles> = {}) {
     }
 
     for (let version = 1; version <= 4; version++) {
-      const canonical = template(job, expected, version)
+      const canonical = template(job, expected, version,scanned)
       const draft = structuredClone(await roles.report(structuredClone(canonical), version))
       signal.throwIfAborted()
       record(`Draft version ${version} prepared.`)
       // Compare the complete deliverable, including every citation, total and status.
       const verdict = isDeepStrictEqual(draft, canonical)
-        ? await roles.final(structuredClone(job), structuredClone(draft), version, structuredClone(assessment)) : 'FAIL'
+        ? await roles.final(structuredClone(job), structuredClone(draft), version, structuredClone(assessment),structuredClone(scanned)) : 'FAIL'
       signal.throwIfAborted()
       record(`Template check ${version}: ${verdict}. Not independent verification.`)
       if (verdict === 'PASS') return draft
