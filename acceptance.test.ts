@@ -213,6 +213,7 @@ test('restart picks up unfinished reviews and records real offline stages once',
         assert.equal(result.state, 'held')
         const stages = result.events.map(line => line.split(' · ')[1])
         assert.deepEqual(stages.slice(1,-1), [
+          'Offline attempt 1 claimed.',
           'Offline assessment started.', 'Builder pass 1 started.',
           'Consistency check 1: PASS.', 'Draft version 1 prepared.',
           'Template check 1: PASS. Not independent verification.',
@@ -220,6 +221,29 @@ test('restart picks up unfinished reviews and records real offline stages once',
       }
     } finally { await app.close() }
   } finally { await rm(directory, { recursive:true, force:true }) }
+})
+
+test('a claimed attempt interrupted on disk is superseded and documented after restart',async ()=>{
+  const directory=await mkdtemp(join(tmpdir(),'shaa-recover-'))
+  const path=join(directory,'reviews.sqlite')
+  try {
+    const db=new Store(path)
+    const created=db.create('attempt-key','initial','Check output',capture(input),tester,1,true)
+    const interrupted=db.claim(created.id,1)!
+    assert.equal(db.recordStage(interrupted,'Builder pass 1 started.'),true)
+    db.close()
+    const app=await start(path)
+    try {
+      const saved=await settled(app.url,created)
+      assert.equal(saved.attempt?.number,2)
+      assert.notEqual(saved.attempt?.id,interrupted.attempt?.id)
+      assert.equal(saved.state,'held')
+      const report=await (await fetch(`${app.url}/api/reviews/${created.id}/1/report`)).text()
+      assert.ok(report.includes(`Offline attempt 2: ${saved.attempt!.id}`))
+      assert.ok(report.includes(`Interrupted attempt 1 (${interrupted.attempt!.id})`))
+      assert.match(report,/Attempt elapsed: \d+ ms/)
+    } finally {await app.close()}
+  } finally {await rm(directory,{recursive:true,force:true})}
 })
 
 test('startup dispatch rotates between requesters and skips unapproved jobs', async () => {

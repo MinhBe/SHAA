@@ -122,24 +122,44 @@ export class Store {
         return current
       }
       if(command.action==='stop') {
+        if(current.attempt && current.state==='queued') current.attempt.finishedAt=this.now()
         current.state='stopped'; current.events.push(event('Stopped. Pending work invalidated.'))
         return current
       }
       if(command.action!=='update') throw new RequestError('Unknown action.')
       if(current.owner.id!==actor.id) throw new RequestError('Only the requester may update the goal.',403)
+      if(current.attempt && current.state==='queued') current.attempt.finishedAt=this.now()
       if(current.state==='queued'||current.state==='pending') current.state='stopped'
       current.events.push(event('Superseded by a new goal.'))
       this.save(current)
       const approved=canApprove(actor,current.owner,current.level!,current.small!)
       return {...current, revision:current.revision+1,requirement:text(command.requirement),state:approved?'queued':'pending',approvedBy:approved?actor.id:undefined,draft:null,
-        events:[event(`Goal updated from revision ${current.revision}. Snapshot retained; verification required.`)],issues:[]}
+        attempt:undefined,events:[event(`Goal updated from revision ${current.revision}. Snapshot retained; verification required.`)],issues:[]}
+    })
+  }
+  claim(id:string,revision:number):Review|null {
+    return this.transaction(()=>{
+      let job:Review
+      try {job=this.get(id)} catch(error) {
+        if(error instanceof RequestError && error.status===404) return null
+        throw error
+      }
+      if(job.revision!==revision || job.state!=='queued' || !job.approvedBy || !job.owner) return null
+      const previous=job.attempt
+      if(previous) job.events.push(event(`Interrupted attempt ${previous.number} (${previous.id}) replaced. Offline checks restart.`))
+      job.attempt={id:randomUUID(),number:(previous?.number??0)+1,startedAt:this.now()}
+      job.events.push(event(`Offline attempt ${job.attempt.number} claimed.`))
+      this.save(job)
+      return job
     })
   }
   recordStage(job:Review,stage:string):boolean {
+    if(!job.attempt) return false
     const result=this.db.prepare(`UPDATE revisions SET data=json_insert(data,'$.events[#]',?)
       WHERE id=? AND rev=? AND json_extract(data,'$.state')='queued'
-      AND rev=(SELECT max(rev) FROM revisions WHERE id=?) AND json_extract(data,'$.expiresAt')>?`)
-      .run(event(stage),job.id,job.revision,job.id,this.now())
+      AND rev=(SELECT max(rev) FROM revisions WHERE id=?) AND json_extract(data,'$.expiresAt')>?
+      AND json_extract(data,'$.attempt.id')=?`)
+      .run(event(stage),job.id,job.revision,job.id,this.now(),job.attempt.id)
     return result.changes===1
   }
   finish(job:Review,draft:Draft):boolean {
@@ -151,6 +171,8 @@ export class Store {
         throw error
       }
       if(current.revision!==job.revision || !permits('commit',current.state)) return false
+      if(!current.attempt || current.attempt.id!==job.attempt?.id) return false
+      current.attempt.finishedAt=this.now()
       current.draft=draft; current.state='held'
       current.events.push(event('Offline draft held. Independent verification required.'))
       this.save(current)

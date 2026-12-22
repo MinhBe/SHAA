@@ -13,6 +13,7 @@ function languageHint(path: string): string {
 
 export function privateReport(review: Review): string {
   const draft = review.draft
+  const attempt=review.attempt
   const matches=citationChecker(review.snapshot)
   const lines = [
     'PRIVATE HELD DRAFT - NOT VERIFIED OR ACCEPTED',
@@ -80,8 +81,13 @@ export function privateReport(review: Review): string {
     ...(review.snapshot.excluded.length ? review.snapshot.excluded.map(item => `- ${value(item)}`) : ['- None recorded; completeness is unknown.']),
     'Detailed reviewed and unread ranges, truncation and tool-failure records: not recorded; any recorded scope limitations appear in the summary, exclusions and activity.',
     '', 'Provenance',
-    'Models and versions by role, tool versions, work and attempt IDs: not recorded.',
-    'Independent verification evidence, correction and decision history, timestamps and duration: not recorded; draft warning and activity are shown separately.',
+    ...(attempt ? [
+      `Offline attempt ${attempt.number}: ${attempt.id}`,
+      `Attempt started: ${new Date(attempt.startedAt).toISOString()}`,
+      `Attempt elapsed: ${attempt.finishedAt!==undefined && attempt.finishedAt>=attempt.startedAt ? `${attempt.finishedAt-attempt.startedAt} ms` : 'unknown'}`,
+    ] : ['Offline attempt: not recorded.']),
+    'Models and versions by role and tool versions: not recorded.',
+    'Independent verification evidence: not recorded. Local checks and retries are shown in activity.',
     `Recorded model calls: ${draft ? draft.calls : 'unknown'}.`,
     `Tokens: ${draft?.tokens ?? 'unknown'}.`,
     'Recorded activity (not verification):',

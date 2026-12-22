@@ -15,7 +15,8 @@ test('visibility expires for all revisions at 30 days, independent of later issu
   const first=db.create('key','one','Test',snapshot,tester,1,true)
   assert.equal(first.expiresAt,initial+30*day)
   now+=29*day
-  const next=db.action(first.id,'change','two',{action:'update',revision:1,requirement:'New goal'},tester)
+  db.action(first.id,'change','two',{action:'update',revision:1,requirement:'New goal'},tester)
+  const next=db.claim(first.id,2)!
   const reported=db.action(first.id,'issue','three',{action:'issue',revision:2,level:1,message:'Recheck'},tester)
   assert.equal(Date.parse(reported.issues[0].due),now+30*day)
   assert.equal(next.expiresAt,first.expiresAt)

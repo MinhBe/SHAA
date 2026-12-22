@@ -47,13 +47,8 @@ export async function start(path:string,port=0) {
     const entry=queue.take()
     if(!entry) return
     const {key,value:ref}=entry
-    let job:Review
-    try { job=db.get(ref.id,ref.revision) }
-    catch(error) {
-      if(error instanceof RequestError && error.status===404) { setImmediate(pump); return }
-      throw error
-    }
-    if(job.state!=='queued'||!job.owner||!job.approvedBy) { setImmediate(pump); return }
+    const job=db.claim(ref.id,ref.revision)
+    if(!job) { setImmediate(pump); return }
     const controller=new AbortController()
     const work=review(job.snapshot,job.requirement,controller.signal,stage=>{
       if(!db.recordStage(job,stage)) controller.abort()
