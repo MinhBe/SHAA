@@ -97,6 +97,30 @@
           <p><a id="download-status" download>Download safe coordination status</a></p>
           <small>Offline, shallow verification only. Neither file is an accepted review.</small>
         </section>
+        <section id="held-inspection" aria-labelledby="inspection-title" hidden>
+          <h2 id="inspection-title">Held-draft inspection</h2>
+          <p id="draft-seal"></p>
+          <code id="draft-digest"></code>
+          <p>Later issues and inspection notes appear alongside the report. They do not change the frozen private download bytes. An inspection does not accept, approve, or publish the draft.</p>
+          <h3>Private inspection notes</h3>
+          <div id="inspections"></div>
+          <p id="inspection-access" class="note"></p>
+          <details id="inspection-entry" hidden>
+            <summary>Record a private inspection</summary>
+            <form id="inspection" autocomplete="off">
+              <p>Inspect the exact private draft identified by the SHA-256 digest above before recording your decision.</p>
+              <label for="inspection-decision">Inspection decision</label>
+              <select id="inspection-decision" required>
+                <option value="needs_evidence">Needs evidence</option>
+                <option value="correction_required">Correction required</option>
+              </select>
+              <label for="inspection-note">Required inspection note</label>
+              <textarea id="inspection-note" rows="3" required></textarea>
+              <label class="consent"><input id="inspection-confirm" type="checkbox" required> I inspected this exact draft identified by the digest above.</label>
+              <div class="submit"><button class="primary">Save private inspection</button></div>
+            </form>
+          </details>
+        </section>
         <section>
           <h2>Snapshot &amp; coverage</h2>
           <div id="inventory"></div>

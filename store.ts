@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
+import { privateReport } from './report.ts'
 import { permits, canRead, canApprove, dataWait } from './policy.ts'
 import type { Actor } from './auth.ts'
 import type { Review, Snapshot, Draft } from './contracts.ts'
@@ -14,6 +15,12 @@ export function text(value:unknown):string {
   return value.trim()
 }
 function event(message:string) { return `${new Date().toISOString()} · ${message}` }
+function digest(body:string) { return createHash('sha256').update(body,'utf8').digest('hex') }
+
+export function canInspect(actor:Actor,job:Review) {
+  return job.state==='held' && !!job.draftDigest && !!job.draft?.version && !!job.owner &&
+    actor.manager && actor.id!==job.owner.id && canRead(actor,job.owner)
+}
 
 function initialState(snapshot:Snapshot,approved:boolean,now:number):Pick<Review,'state'|'dataSince'> {
   if(!approved) return {state:'pending',dataSince:undefined}
@@ -29,6 +36,7 @@ export class Store {
     this.db = new DatabaseSync(path)
     this.db.exec(`PRAGMA busy_timeout=2000;
       CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS drafts(id TEXT,rev INTEGER,body TEXT NOT NULL,PRIMARY KEY(id,rev));
       CREATE TABLE IF NOT EXISTS revisions(id TEXT, rev INTEGER, data TEXT NOT NULL, PRIMARY KEY(id, rev));
       CREATE INDEX IF NOT EXISTS waiting_revisions ON revisions(id,rev) WHERE json_extract(data,'$.state')='waiting';
       CREATE TABLE IF NOT EXISTS intents(key TEXT PRIMARY KEY, fingerprint TEXT, id TEXT, rev INTEGER);`)
@@ -60,6 +68,15 @@ export class Store {
   }
   isLatest(record:Review):boolean {
     return this.db.prepare('SELECT max(rev) AS rev FROM revisions WHERE id=?').get(record.id)?.rev===record.revision
+  }
+  reportBytes(job:Review):string {
+    if(!job.draft || !job.expiresAt || job.expiresAt<=this.now()) throw new RequestError('Draft unavailable.',409)
+    const saved=this.db.prepare('SELECT body FROM drafts WHERE id=? AND rev=?').get(job.id,job.revision)
+    if(!job.draftDigest && !saved) return privateReport(job) // Legacy, never eligible for inspection.
+    if(typeof saved?.body!=='string' || digest(saved.body)!==job.draftDigest) {
+      throw new RequestError('Draft integrity check failed. Review remains held.',409)
+    }
+    return saved.body
   }
   activity(actor:Actor,id:string,revision:number,after:number,limit:number) {
     const row=this.db.prepare(`SELECT json_extract(data,'$.owner') AS owner,
@@ -131,6 +148,19 @@ export class Store {
       const current=this.get(id)
       if(!current.owner || !canRead(actor,current.owner)) throw new RequestError('Review not found.',404)
       if(current.revision!==command.revision) throw new RequestError('Revision changed. Reload first.',409)
+      if(command.action==='inspect') {
+        if(current.state!=='held') throw new RequestError('Only held drafts can be inspected.',409)
+        if(!canInspect(actor,current)) throw new RequestError('Independent department inspection required.',403)
+        if(command.digest!==current.draftDigest) throw new RequestError('Draft changed. Reload first.',409)
+        const decision=command.decision
+        if(command.confirmed!==true || (decision!=='needs_evidence' && decision!=='correction_required'))
+          throw new RequestError('Confirm inspection and select a follow-up.')
+        this.reportBytes(current)
+        current.inspections??=[]
+        current.inspections.push({actorId:actor.id,digest:current.draftDigest!,decision,note:text(command.note),at:new Date(this.now()).toISOString()})
+        current.events.push(event(`Inspection recorded by ${actor.id}: ${decision}. Draft remains held.`))
+        return current
+      }
       if(command.action==='approve' && current.state==='pending') {
         if(!canApprove(actor,current.owner,current.level!,current.small!)) throw new RequestError('A separate department head must approve this run.',403)
         current.approvedBy=actor.id
@@ -159,7 +189,7 @@ export class Store {
       this.save(current)
       const approved=canApprove(actor,current.owner,current.level!,current.small!)
       return {...current, revision:current.revision+1,requirement:text(command.requirement),...initialState(current.snapshot,approved,this.now()),approvedBy:approved?actor.id:undefined,draft:null,
-        attempt:undefined,events:[event(`Goal updated from revision ${current.revision}. Snapshot retained; verification required.`)],issues:[]}
+        attempt:undefined,draftDigest:undefined,inspections:[],events:[event(`Goal updated from revision ${current.revision}. Snapshot retained; verification required.`)],issues:[]}
     })
   }
   claim(id:string,revision:number):Review|null {
@@ -200,6 +230,9 @@ export class Store {
       current.attempt.finishedAt=this.now()
       current.draft=draft; current.state='held'
       current.events.push(event('Offline draft held. Independent verification required.'))
+      const body=privateReport(current)
+      current.draftDigest=digest(body)
+      this.db.prepare('INSERT INTO drafts(id,rev,body) VALUES(?,?,?)').run(current.id,current.revision,body)
       this.save(current)
       return true
     })

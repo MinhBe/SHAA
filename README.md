@@ -29,6 +29,8 @@ Use one server process and only synthetic data. Do not expose the port, upload r
 3. Sign out and use `testing-head` to open the pending review and approve the run. A peer tester or Data operator cannot see this review. A head's own high-level request stays pending because this fixture has no second head.
 4. Update Goal as the requester. The old approval does not transfer. Run approval never authorizes report acceptance.
 
+For a new held draft, the server saves the exact UTF-8 private download and its SHA-256 digest. A department head other than the requester can record **Needs evidence** or **Correction required** against that digest. Refresh history to see notes from another operator. Later notes and issues do not rewrite the download or transfer to a new revision. This is an integrity check, not a signature or an approval. Older drafts without a digest cannot receive inspections.
+
 These are simulated roles on **one trusted machine**, not production identity management. Anyone with console access can use all roles. Local applications on the same host must also be trusted; cookies are not isolated by TCP port. Older pilot records without an owner remain in SQLite but are not displayed or automatically reassigned.
 
 ## Scope

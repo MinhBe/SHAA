@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -64,6 +65,28 @@ test('revision downloads separate private evidence from fixed coordination codes
     assert.equal((await fetch(`${base}/status`, {method:'POST'})).status,405)
     assert.equal((await fetch(`${app.url}/api/reviews/${original.id}/2/report`)).status,404)
   } finally { await app.close() }
+})
+
+test('a corrupted persisted draft cannot be downloaded or regenerated after restart', async ()=>{
+  const directory=await mkdtemp(join(tmpdir(),'shaa-draft-'))
+  const path=join(directory,'reviews.sqlite')
+  try {
+    const first=await start(path)
+    let record:Review
+    try {record=await settled(first.url,await create(first.url))} finally {await first.close()}
+    const fixture=new DatabaseSync(path)
+    try {
+      const changed=fixture.prepare('UPDATE drafts SET body=? WHERE id=? AND rev=1').run('changed fixture',record.id)
+      assert.equal(changed.changes,1)
+    } finally {fixture.close()}
+    const second=await start(path)
+    try {
+      const result=await request(second.url,`/api/reviews/${record.id}/1/report`)
+      assert.equal(result.response.status,409)
+      assert.match(result.body.error,/integrity/)
+      assert.doesNotMatch(result.body.error,/changed fixture/)
+    } finally {await second.close()}
+  } finally {await rm(directory,{recursive:true,force:true})}
 })
 
 test('activity replay is revision-bound, ordered and does not retransmit private snapshots or issues',async t=>{

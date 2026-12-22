@@ -5,8 +5,8 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { capture } from './intake.ts'
 import { review } from './workers.ts'
-import { privateReport, publicStatus } from './report.ts'
-import { Store, RequestError, text } from './store.ts'
+import { publicStatus } from './report.ts'
+import { Store, RequestError, text, canInspect } from './store.ts'
 import { Sessions } from './auth.ts'
 import { FairQueue } from './fair-queue.ts'
 import { canApprove, canRead } from './policy.ts'
@@ -123,8 +123,10 @@ export async function start(path:string,port=0) {
       }
       const view=(record:Review)=>{
         if(!record.owner || !canRead(actor,record.owner)) throw new RequestError('Review not found.',404)
-        return {...record,
-          canUpdate:record.state!=='stopped' && record.owner.id===actor.id && db.isLatest(record),
+        const latest=db.isLatest(record)
+        return {...record,inspections:record.inspections??[],
+          canInspect:latest && canInspect(actor,record),
+          canUpdate:latest && record.state!=='stopped' && record.owner.id===actor.id,
           canApprove:record.state==='pending' && canApprove(actor,record.owner,record.level!,record.small!)}
       }
       const match=/^\/api\/reviews(?:\/([a-f0-9-]{36})(?:\/(\d{1,9})(?:\/(report|status))?)?)?$/.exec(route)
@@ -133,7 +135,7 @@ export async function start(path:string,port=0) {
       if(download && req.method==='GET') {
         const saved=view(db.get(id,Number(rev)))
         if(download==='report' && !saved.draft) throw new RequestError('Draft not available.',409)
-        const content=download==='report'?privateReport(saved):publicStatus(saved)
+        const content=download==='report'?db.reportBytes(saved):publicStatus(saved)
         res.setHeader('Content-Type','text/plain; charset=utf-8')
         res.setHeader('Content-Disposition',`attachment; filename="${download}-${id}-v${rev}.${download==='report'?'txt':'md'}"`)
         res.end(content); return

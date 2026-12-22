@@ -78,6 +78,8 @@ details textarea { margin-bottom: 1rem; }
 #error:not(:empty) { background: #fff0ec; color: #8a2816; border-color: currentColor; }
 #status:not(:empty) { margin-bottom: .75rem; }
 .finding { margin-top: 1.5rem; }
+#draft-digest, .inspection-note code { display: block; overflow-wrap: anywhere; font-size: .9rem; }
+.inspection-note { border-left: .25rem solid var(--rule); padding-left: 1rem; margin-top: 1rem; }
 ol { padding-left: 1.5rem; }
 li { padding: .35rem; }
 li::marker { color: var(--accent); font-weight: 600; }

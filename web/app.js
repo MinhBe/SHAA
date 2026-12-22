@@ -151,8 +151,48 @@ let reviews = []
 let current = null
 let timer
 
+function canInspect(review) {
+  const latest = reviews.find(item => item.id === review?.id)?.revision
+  return authenticated && !sessionClosed && sessionActor?.manager === true &&
+    sessionActor.id !== review?.owner.id && review?.canInspect === true &&
+    review.state === 'held' && !!review.draft && latest === review.revision &&
+    /^[a-f0-9]{64}$/i.test(review.draftDigest ?? '')
+}
+
+function showInspections(review) {
+  byId('held-inspection').hidden = !review.draft && !review.inspections?.length
+  byId('draft-seal').textContent = review.draftDigest
+    ? 'Frozen private download · SHA-256 digest:'
+    : 'Unsealed legacy draft: no digest was recorded. This draft cannot receive a digest-bound inspection.'
+  byId('draft-digest').textContent = review.draftDigest ?? ''
+  const notes = byId('inspections')
+  notes.replaceChildren()
+  for (const inspection of review.inspections ?? []) {
+    const entry = element('div', '')
+    entry.className = 'inspection-note'
+    const decision = { needs_evidence: 'Needs evidence', correction_required: 'Correction required' }[inspection.decision] ?? inspection.decision
+    entry.append(element('p', `${decision} · ${inspection.actorId} · ${inspection.at}`),
+      element('code', `Draft digest: ${inspection.digest}`), element('p', inspection.note))
+    notes.append(entry)
+  }
+  if (!notes.childElementCount) notes.append(element('p', 'No private inspections recorded.'))
+  const allowed = canInspect(review)
+  byId('inspection-entry').hidden = !allowed
+  byId('inspection-access').textContent = allowed
+    ? 'You may record a private inspection as an authorized non-owner manager. The draft remains held.'
+    : 'Only an authorized non-owner manager can inspect the latest held revision with a recorded digest.'
+  if (!allowed) {
+    byId('inspection').reset()
+    byId('inspection-entry').open = false
+  }
+}
+
 function render(review) {
   const changed = review?.id !== current?.id || review?.revision !== current?.revision
+  if (changed || review?.draftDigest !== current?.draftDigest) {
+    byId('inspection').reset()
+    byId('inspection-entry').open = false
+  }
   current = review
   history.replaceChildren(new Option('New review', ''))
   for (const item of reviews) {
@@ -194,6 +234,7 @@ function render(review) {
   byId('events').replaceChildren(...review.events.map(text => element('li', text)))
   byId('issues').replaceChildren(...issues.map(item => element('p', `Level ${item.level} · Due ${item.due}\n${item.message}`)))
   showEvidence(review)
+  showInspections(review)
 }
 
 async function request(url, body, method = 'GET', download = false) {
@@ -308,6 +349,14 @@ function save(action) {
       body.level = Number(byId('level').value)
       body.message = byId('message').value
     }
+    if (action === 'inspect') {
+      if (!canInspect(current)) throw Error('This draft is not available for inspection. Refresh history.')
+      const decision = byId('inspection-decision').value
+      const note = byId('inspection-note').value.trim()
+      if (!['needs_evidence', 'correction_required'].includes(decision) || !note || !byId('inspection-confirm').checked)
+        throw Error('Choose an inspection decision, add a note, and confirm that you inspected this exact draft.')
+      Object.assign(body, { digest: current.draftDigest, decision, note, confirmed: true })
+    }
     // Reuse the same key after an unconfirmed write, never auto-resubmit.
     const intent = JSON.stringify([url, body])
     if (pending?.intent !== intent) pending = { intent, key: crypto.randomUUID() }
@@ -320,6 +369,10 @@ function save(action) {
     if (action === 'issue') {
       byId('issue').reset()
       byId('report').open = false
+    }
+    if (action === 'inspect') {
+      byId('inspection').reset()
+      byId('inspection-entry').open = false
     }
     return { record }
   }, { writing: true })
@@ -357,6 +410,10 @@ byId('stop').onclick = () => {
 }
 byId('approve').onclick = () => {
   if (current?.state === 'pending' && current.canApprove === true) save('approve')
+}
+byId('inspection').onsubmit = event => {
+  event.preventDefault()
+  save('inspect')
 }
 for (const name of ['create', 'update', 'issue']) {
   byId(name).onsubmit = event => {

@@ -2,9 +2,35 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Store } from './store.ts'
 import { tester } from './test-client.ts'
+import {createHash} from 'node:crypto'
 
 const snapshot = { files: [{path:'a.py',text:'x=0'}], digest:'abc', excluded:[], partial:false }
 const draft = { summary:'test', warning:'offline', outcome:'insufficient' as const, findings:[], calls:0,tokens:null }
+test('only a different manager can request changes to exact held bytes, never acceptance',t=>{
+  const db=new Store(':memory:')
+  t.after(()=>db.close())
+  const manager={id:'testing-head',manager:true,department:'testing'} as const
+  const {id}=db.create('new','one','Review',snapshot,tester,1,true)
+  const job=db.claim(id,1)!
+  assert.equal(db.finish(job,{...draft,version:1}),true)
+  const held=db.get(id)
+  const original=db.reportBytes(held)
+  assert.equal(held.draftDigest,createHash('sha256').update(original).digest('hex'))
+  const command={action:'inspect',revision:1,digest:held.draftDigest,decision:'needs_evidence',note:'Need input',confirmed:true}
+  for(const invalid of [{decision:'accept'},{confirmed:false},{note:' '},{decision:'PASS'}]) {
+    assert.throws(()=>db.action(id,'check','check',{...command,...invalid},manager),{status:400})
+  }
+  assert.throws(()=>db.action(id,'check','check',{...command,digest:'stale'},manager),{status:409})
+  assert.throws(()=>db.action(id,'check','check',command,tester),{status:403})
+  const checked=db.action(id,'check','check',command,manager)
+  assert.equal(checked.state,'held')
+  assert.equal(checked.inspections?.length,1)
+  assert.equal(db.reportBytes(checked),original)
+  const next=db.action(id,'update','update',{action:'update',revision:1,requirement:'Revised'},tester)
+  assert.equal(next.draftDigest,undefined)
+  assert.equal(next.inspections?.length??0,0)
+  assert.equal(db.reportBytes(db.get(id,1)),original)
+})
 test('recovered work replaces the old attempt even on the same revision',t=>{
   const db=new Store(':memory:')
   t.after(()=>db.close())
