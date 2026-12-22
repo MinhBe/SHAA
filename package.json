@@ -6,7 +6,12 @@
     "node": ">=24.14"
   },
   "scripts": {
+    "build": "cargo build --offline --locked --manifest-path core/Cargo.toml --target wasm32-unknown-unknown --release --example policy",
+    "prestart": "npm run build",
     "start": "node server.ts",
+    "pretest": "npm run build",
+    "test:rust": "cargo test --offline --locked --manifest-path core/Cargo.toml --tests",
+    "smoke:model": "node model-smoke.ts",
     "test": "node --test --test-isolation=none *.test.ts",
     "check": "tsc --noEmit"
   },
