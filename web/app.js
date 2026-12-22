@@ -260,16 +260,16 @@ async function request(url, body, method = 'GET', download = false) {
     data = response.status === 204 ? {} : download && response.ok ? await response.blob() : await response.json()
     if (sessionClosed || (reviewRequest && actor !== sessionActor)) throw Error('Session changed.')
   } catch {
-    throw Error('Local service did not confirm the request. Refresh history to check the saved state.')
+    throw Object.assign(Error('Local service did not confirm the request. Refresh history to check the saved state.'), { transient: true })
   }
-  if (!response.ok) throw Error(data.error || 'Request failed. Refresh history and try again.')
+  if (!response.ok) throw Object.assign(Error(data.error || 'Request failed. Refresh history and try again.'), { transient: response.status >= 500 })
   return data
 }
 
 let sequence = 0
 let pending
 
-async function run(load, { writing = false, quiet = false } = {}) {
+async function run(load, { writing = false, quiet = false, activity = null, failures = 0 } = {}) {
   if (!authenticated) return
   const ticket = ++sequence
   clearTimeout(timer)
@@ -299,16 +299,24 @@ async function run(load, { writing = false, quiet = false } = {}) {
     history.value = current?.id ?? ''
     byId('status').textContent = ''
     byId('error').textContent = error.message
+    if (quiet && !writing && activity && error.transient && failures < 5 && authenticated && !sessionClosed) {
+      const seconds = Math.min(30, 2 ** (failures + 1))
+      byId('error').textContent = `Activity unavailable. Retrying in ${seconds} seconds.`
+      timer = setTimeout(() => {
+        if (ticket === sequence && authenticated && !sessionClosed && current?.id === activity.id && current.revision === activity.revision)
+          return refreshActivity(activity, failures + 1)
+      }, seconds * 1000)
+    }
   } finally {
     if (writing && !sessionClosed) document.querySelector('.layout').inert = false
     if (ticket === sequence) {
-      if (byId('error').textContent) byId('error').focus()
+      if (!quiet && byId('error').textContent) byId('error').focus()
       else if (!quiet) byId('workspace').focus()
     }
   }
 }
 
-function refreshActivity(record) {
+function refreshActivity(record, failures = 0) {
   return run(async () => {
     const url = `${root}/${encodeURIComponent(record.id)}/${record.revision}`
     const cursor = record.events.length
@@ -323,7 +331,7 @@ function refreshActivity(record) {
     }
     if (!page.events.length) return { record }
     return { record: { ...record, events: record.events.concat(page.events.map(entry => entry.text)) } }
-  }, { quiet: true })
+  }, { quiet: true, activity: record, failures })
 }
 
 function openRevision(id, revision, quiet = false) {
