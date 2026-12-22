@@ -241,7 +241,8 @@ async function run(load, { writing = false, quiet = false } = {}) {
     else if (record) {
       const known = reviews.find(item => item.id === record.id)
       if (!known || known.revision <= record.revision) {
-        reviews = [record, ...reviews.filter(item => item.id !== record.id)]
+        const {id,revision,state,requirement}=record
+        reviews = [{id,revision,state,requirement:requirement.slice(0,48)}, ...reviews.filter(item => item.id !== id)]
       }
     }
     if (!quiet || record?.state !== current?.state || record?.events.length !== current?.events.length || list) {
@@ -249,7 +250,7 @@ async function run(load, { writing = false, quiet = false } = {}) {
       byId('status').textContent = record ? `Revision ${record.revision}: ${states[record.state]}` : ''
     }
     if (record?.state === 'queued' || record?.state === 'pending') {
-      timer = setTimeout(() => openRevision(record.id, record.revision, true), record.state === 'queued' ? 1000 : 5000)
+      timer = setTimeout(() => refreshActivity(record), record.state === 'queued' ? 1000 : 5000)
     }
   } catch (error) {
     if (ticket !== sequence) return
@@ -263,6 +264,24 @@ async function run(load, { writing = false, quiet = false } = {}) {
       else if (!quiet) byId('workspace').focus()
     }
   }
+}
+
+function refreshActivity(record) {
+  return run(async () => {
+    const url = `${root}/${encodeURIComponent(record.id)}/${record.revision}`
+    const cursor = record.events.length
+    const page = await request(`${url}/events?after=${cursor}`)
+    if (page.latest !== record.revision) {
+      const list = await request(root)
+      return { list, record: await request(url) }
+    }
+    if (page.state !== record.state || page.issueCount !== record.issues.length || page.more ||
+        page.events.some((entry, i) => entry.sequence !== cursor + i + 1)) {
+      return { record: await request(url) }
+    }
+    if (!page.events.length) return { record }
+    return { record: { ...record, events: record.events.concat(page.events.map(entry => entry.text)) } }
+  }, { quiet: true })
 }
 
 function openRevision(id, revision, quiet = false) {

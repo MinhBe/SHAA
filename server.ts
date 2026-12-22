@@ -115,6 +115,17 @@ export async function start(path:string,port=0) {
       // assertion can only restrict a session, never grant a different identity.
       const expected=req.headers['x-shaa-operator']
       if(expected!==undefined && expected!==actor.id) throw new RequestError('Operator changed. Reload the workspace.',401)
+      const activity=/^\/api\/reviews\/([a-f0-9-]{36})\/([1-9]\d{0,8})\/events(?:\?(.*))?$/.exec(route)
+      if(activity) {
+        if(req.method!=='GET') throw new RequestError('Method not allowed.',405)
+        const params=new URLSearchParams(activity[3])
+        const after=params.get('after')??'0',limit=params.get('limit')??'50'
+        if([...params.keys()].some(k=>!['after','limit'].includes(k)||params.getAll(k).length!==1)
+          || !/^(0|[1-9]\d{0,8})$/.test(after) || !/^([1-9]\d?|100)$/.test(limit))
+          throw new RequestError('Invalid activity position or page size.')
+        res.end(JSON.stringify(db.activity(actor,activity[1],Number(activity[2]),Number(after),Number(limit))))
+        return
+      }
       const view=(record:Review)=>{
         if(!record.owner || !canRead(actor,record.owner)) throw new RequestError('Review not found.',404)
         return {...record,

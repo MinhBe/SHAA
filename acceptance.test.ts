@@ -66,6 +66,36 @@ test('revision downloads separate private evidence from fixed coordination codes
   } finally { await app.close() }
 })
 
+test('activity replay is revision-bound, ordered and does not retransmit private snapshots or issues',async t=>{
+  const app=await start(':memory:')
+  t.after(()=>app.close())
+  const record=await settled(app.url,await create(app.url))
+  const path=`/api/reviews/${record.id}`
+  const page=async (after:number)=>request(app.url,`${path}/1/events?after=${after}&limit=2`)
+  const first=await page(0)
+  assert.equal(first.response.status,200)
+  assert.deepEqual(first.body.events,record.events.slice(0,2).map((text,index)=>({sequence:index+1,text})))
+  assert.equal(first.body.more,true)
+  const cursor=record.events.length
+  const empty=await page(cursor)
+  assert.equal(empty.body.more,false)
+  assert.deepEqual(empty.body.events,[])
+  assert.equal((await page(cursor+1)).response.status,409)
+  await request(app.url,path,{action:'issue',key:randomUUID(),revision:1,level:1,message:'Private issue body'})
+  const change=await page(cursor)
+  assert.equal(change.body.events[0].sequence,cursor+1)
+  assert.equal(change.body.issueCount,1)
+  assert.doesNotMatch(JSON.stringify(change.body),/snapshot|Private issue body|requirement|findings|greeting/i)
+  await request(app.url,path,{action:'update',key:randomUUID(),revision:1,requirement:'New scope'})
+  const history=await page(cursor+1)
+  assert.equal(history.body.latest,2)
+  assert.equal(history.body.revision,1)
+  assert.match(history.body.events[0].text,/Superseded/)
+  for(const query of ['after=-1','after=1.2','after=0&limit=0','after=0&limit=101','after=1&after=0']) {
+    assert.equal((await request(app.url,`${path}/1/events?${query}`)).response.status,400)
+  }
+})
+
 test('creation is idempotent and conflicting reuse is rejected', async () => {
   const app = await start(':memory:')
   try {

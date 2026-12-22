@@ -20,7 +20,7 @@ npm start
 
 Open **http://127.0.0.1:18631**. Start with the built-in example. Inspect a candidate line and download the private draft and coordination status separately. Update Goal changes the requirement on the same snapshot. Use New review for different source. Stop cancels pending work and retains the saved history. Restart with `npm start` to reopen the SQLite records in `.local/reviews.sqlite`.
 
-Use one server process and only synthetic data. Do not expose the port, upload real code or share private downloads. There is no automatic retention cleanup yet.
+Use one server process and only synthetic data. Do not expose the port, upload real code or share private downloads. Review access expires 30 days after creation. This does not erase SQLite data or downloaded files. The issue deadline is tracked separately and does not extend access.
 
 ## Exercise department approvals
 
@@ -38,4 +38,8 @@ These are simulated roles on **one trusted machine**, not production identity ma
 - A small set of deterministic logic and style hints. No model-backed correctness checks, security verdicts, automatic acceptance or publication. All drafts are held for human review.
 - `npm run smoke:model` uses a fixed synthetic example and two calls to one temporary loopback stub, not the web application's submissions. A match proves the adapter exchange only. Missing token counts are `null`.
 
-See [the pilot report](PILOT.md) for validation and open work.
+## Activity replay
+
+The signed-in UI checks pending and queued revisions for new events. A local client can use `GET /api/reviews/{id}/{revision}/events?after=0&limit=50` with its session cookie. `after` is the last confirmed sequence in that revision; event numbers start at 1. Request up to 100 at a time. Continue while `more` is true. A cursor beyond the last event returns HTTP 409; reload the revision instead of resubmitting the review. Event pages are private and require the same access as the review.
+
+See [the pilot report](PILOT.md) and [session log](SESSION.md) for validation and open work.

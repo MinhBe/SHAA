@@ -54,7 +54,7 @@ test('department access, run approval, revision changes and logout are enforced 
   const path='/'+first.id
   for(const cookie of [other,peer]) {
     assert.deepEqual(await (await fetch(root,{headers:{cookie}})).json(),[])
-    for(const suffix of ['','/1','/1/report','/1/status']) assert.equal((await fetch(root+path+suffix,{headers:{cookie}})).status,404)
+    for(const suffix of ['','/1','/1/report','/1/status','/1/events?after=0']) assert.equal((await fetch(root+path+suffix,{headers:{cookie}})).status,404)
     assert.equal((await post(cookie,path,{action:'stop',revision:1})).status,404)
   }
   const replay=await (await post(other,'',{...submission,key})).json()

@@ -54,6 +54,21 @@ export class Store {
   isLatest(record:Review):boolean {
     return this.db.prepare('SELECT max(rev) AS rev FROM revisions WHERE id=?').get(record.id)?.rev===record.revision
   }
+  activity(actor:Actor,id:string,revision:number,after:number,limit:number) {
+    const row=this.db.prepare(`SELECT json_extract(data,'$.owner') AS owner,
+      json_extract(data,'$.state') AS state,json_array_length(data,'$.events') AS total,
+      json_array_length(data,'$.issues') AS issueCount,(SELECT max(rev) FROM revisions WHERE id=r.id) AS latest
+      FROM revisions r WHERE id=? AND rev=? AND json_extract(data,'$.expiresAt')>?`).get(id,revision,this.now())
+    if(!row?.owner || !canRead(actor,JSON.parse(String(row.owner)))) throw new RequestError('Review not found.',404)
+    if(after>Number(row.total)) throw new RequestError('Activity position changed. Refresh history.',409)
+    // The event array is append-only within each revision; the one-based index
+    // stays stable across restarts. Do not load source files when polling.
+    const events=this.db.prepare(`SELECT e.key+1 AS sequence,e.value AS text
+      FROM revisions r,json_each(r.data,'$.events') e
+      WHERE r.id=? AND r.rev=? AND e.key>=? ORDER BY e.key LIMIT ?`)
+      .all(id,revision,after,limit)
+    return {revision,latest:row.latest,state:row.state,issueCount:row.issueCount,events,more:after+events.length<Number(row.total)}
+  }
   queued() {
     return this.db.prepare(`SELECT id,rev,json_extract(data,'$.owner.id') AS requester FROM revisions r
       WHERE rev=(SELECT max(rev) FROM revisions WHERE id=r.id)
